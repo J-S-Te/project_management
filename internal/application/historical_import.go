@@ -338,25 +338,40 @@ type HistoricalImportBatchDetail struct {
 
 // historicalImportBatchReader 读取导入批次台账。
 type historicalImportBatchReader interface {
-	ListHistoricalImportBatches(context.Context, string, int) ([]HistoricalImportBatchSummary, error)
+	ListHistoricalImportBatches(context.Context, string, int, int) ([]HistoricalImportBatchSummary, int64, error)
 	GetHistoricalImportBatch(context.Context, string, string) (HistoricalImportBatchDetail, error)
 }
 
-// ListHistoricalImportBatches 返回当前租户的历史导入批次。
-// 参数：ctx 为请求，p 为主体，limit 为条数上限。
-// 返回值：批次摘要列表；越权或依赖不可用时返回错误。
-func (s *Service) ListHistoricalImportBatches(ctx context.Context, p platform.Principal, limit int) ([]HistoricalImportBatchSummary, error) {
+// HistoricalImportBatchPage 是历史导入批次的确定性分页结果。
+type HistoricalImportBatchPage struct {
+	Items    []HistoricalImportBatchSummary `json:"items"`
+	Total    int64                          `json:"total"`
+	Page     int                            `json:"page"`
+	PageSize int                            `json:"page_size"`
+}
+
+// ListHistoricalImportBatches 返回当前租户的历史导入批次（分页）。
+// 参数：ctx 为请求，p 为主体，page 为页码（从 1 开始），pageSize 为每页条数。
+// 返回值：批次摘要分页；越权或依赖不可用时返回错误。
+func (s *Service) ListHistoricalImportBatches(ctx context.Context, p platform.Principal, page, pageSize int) (HistoricalImportBatchPage, error) {
 	if !p.Has(HistoricalImportPermission) {
-		return nil, ErrForbidden
+		return HistoricalImportBatchPage{}, ErrForbidden
 	}
 	reader, ok := s.Repo.(historicalImportBatchReader)
 	if !ok {
-		return nil, fmt.Errorf("historical import batch reader unavailable")
+		return HistoricalImportBatchPage{}, fmt.Errorf("historical import batch reader unavailable")
 	}
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	if page < 1 {
+		page = 1
 	}
-	return reader.ListHistoricalImportBatches(ctx, p.TenantID, limit)
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 20
+	}
+	items, total, err := reader.ListHistoricalImportBatches(ctx, p.TenantID, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return HistoricalImportBatchPage{}, err
+	}
+	return HistoricalImportBatchPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
 // GetHistoricalImportBatch 返回单个批次及其项目映射。

@@ -299,3 +299,46 @@ func TestReviseHistoricalProjectDelegates(t *testing.T) {
 		t.Fatalf("project=%+v revised=%+v", project, repo.revised)
 	}
 }
+
+// historicalImportBatchFake 记录批次列表调用参数，用于验证分页归一化。
+type historicalImportBatchFake struct {
+	historicalImportRepo
+	gotLimit  int
+	gotOffset int
+	total     int64
+}
+
+func (f *historicalImportBatchFake) ListHistoricalImportBatches(_ context.Context, _ string, limit, offset int) ([]HistoricalImportBatchSummary, int64, error) {
+	f.gotLimit, f.gotOffset = limit, offset
+	return []HistoricalImportBatchSummary{{ID: "batch-1"}}, f.total, nil
+}
+
+func (f *historicalImportBatchFake) GetHistoricalImportBatch(context.Context, string, string) (HistoricalImportBatchDetail, error) {
+	return HistoricalImportBatchDetail{}, nil
+}
+
+func TestListHistoricalImportBatchesPaginates(t *testing.T) {
+	repo := &historicalImportBatchFake{total: 45}
+	service := &Service{Repo: repo, HistoricalImportEnabled: true}
+	page, err := service.ListHistoricalImportBatches(context.Background(), historicalImportPrincipal(), 3, 20)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.gotLimit != 20 || repo.gotOffset != 40 {
+		t.Fatalf("limit=%d offset=%d, want 20/40", repo.gotLimit, repo.gotOffset)
+	}
+	if page.Total != 45 || page.Page != 3 || page.PageSize != 20 || len(page.Items) != 1 {
+		t.Fatalf("page = %+v", page)
+	}
+	// 非法页码/条数按默认值归一，并把第 1 页起点作为 offset。
+	defaulted, err := service.ListHistoricalImportBatches(context.Background(), historicalImportPrincipal(), 0, 0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.gotLimit != 20 || repo.gotOffset != 0 || defaulted.Page != 1 {
+		t.Fatalf("default page = %+v limit=%d offset=%d", defaulted, repo.gotLimit, repo.gotOffset)
+	}
+	if _, err := service.ListHistoricalImportBatches(context.Background(), platform.Principal{TenantID: "tenant-1"}, 1, 20); err == nil {
+		t.Fatal("want forbidden without project.history.import")
+	}
+}

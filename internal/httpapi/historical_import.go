@@ -79,17 +79,18 @@ func (h *Handler) importHistoricalProjects(c *gin.Context) {
 	writeData(c, http.StatusOK, result)
 }
 
-// listHistoricalImportBatches 返回当前租户的历史导入批次。
-// 参数：c 为已鉴权请求，limit 为可选条数。
-// 返回值：无；批次摘要列表。
+// listHistoricalImportBatches 返回当前租户的历史导入批次（分页）。
+// 参数：c 为已鉴权请求，page 为页码（默认 1），page_size 为每页条数（默认 20，最大 100）。
+// 返回值：无；批次摘要分页结果。
 func (h *Handler) listHistoricalImportBatches(c *gin.Context) {
-	limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
-	batches, err := h.service.ListHistoricalImportBatches(c.Request.Context(), principal(c), limit)
+	page, _ := strconv.Atoi(strings.TrimSpace(c.Query("page")))
+	pageSize, _ := strconv.Atoi(strings.TrimSpace(c.Query("page_size")))
+	result, err := h.service.ListHistoricalImportBatches(c.Request.Context(), principal(c), page, pageSize)
 	if err != nil {
 		writeServiceError(c, err)
 		return
 	}
-	writeData(c, http.StatusOK, batches)
+	writeData(c, http.StatusOK, result)
 }
 
 // getHistoricalImportBatch 返回单个导入批次详情。

@@ -280,16 +280,24 @@ func saveHistoricalProjectAudit(ctx context.Context, tx *gorm.DB, project domain
 	}).Error
 }
 
-// ListHistoricalImportBatches 返回当前租户最近的导入批次。
-// 参数：ctx 为请求，tenant 为租户，limit 为条数上限。
-// 返回值：批次摘要；存储故障原样返回。
-func (r *Repository) ListHistoricalImportBatches(ctx context.Context, tenant string, limit int) ([]application.HistoricalImportBatchSummary, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+// ListHistoricalImportBatches 返回当前租户的导入批次（稳定分页，新建在前）。
+// 参数：ctx 为请求，tenant 为租户，limit 为每页条数，offset 为偏移。
+// 返回值：批次摘要与总数。
+func (r *Repository) ListHistoricalImportBatches(ctx context.Context, tenant string, limit, offset int) ([]application.HistoricalImportBatchSummary, int64, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	var total int64
+	if err := r.db.WithContext(ctx).Model(&historyImportBatchRecord{}).Where("tenant_id = ?", tenant).Count(&total).Error; err != nil {
+		return nil, 0, err
 	}
 	rows := make([]historyImportBatchRecord, 0, limit)
-	if err := r.db.WithContext(ctx).Where("tenant_id = ?", tenant).Order("created_at DESC").Limit(limit).Find(&rows).Error; err != nil {
-		return nil, err
+	// created_at 可能相同（同毫秒批量），追加 id 作为确定性次序，避免分页抖动。
+	if err := r.db.WithContext(ctx).Where("tenant_id = ?", tenant).Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, err
 	}
 	out := make([]application.HistoricalImportBatchSummary, 0, len(rows))
 	for _, row := range rows {
@@ -299,7 +307,7 @@ func (r *Repository) ListHistoricalImportBatches(ctx context.Context, tenant str
 			TotalItems: row.TotalItems, CreatedAt: row.CreatedAt,
 		})
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // GetHistoricalImportBatch 返回单个批次及其项目映射。
