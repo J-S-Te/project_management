@@ -1,0 +1,163 @@
+package application
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/j-s-te/project-management/internal/domain"
+	"github.com/j-s-te/project-management/internal/platform"
+)
+
+// historicalImportRepo 是历史项目导入的最小仓储替身：
+// 复用 scopeRepository 的既有接口实现，只补齐导入链路所需的三项能力。
+type historicalImportRepo struct {
+	scopeRepository
+	existing map[string]string
+	plans    []domain.HistoricalProjectPlan
+	calls    int
+}
+
+func (r *historicalImportRepo) ListDetectionCategories(context.Context, string) ([]domain.DetectionCategory, error) {
+	return []domain.DetectionCategory{{Category: "等保测评", Enabled: true}}, nil
+}
+
+func (r *historicalImportRepo) HistoricalProjectIDs(_ context.Context, _ string, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		if projectID, ok := r.existing[id]; ok {
+			out[id] = projectID
+		}
+	}
+	return out, nil
+}
+
+func (r *historicalImportRepo) RunHistoricalImport(_ context.Context, _ ImportOperation, _ HistoricalImportBatch, plans []domain.HistoricalProjectPlan) (ImportConfirmationResult, error) {
+	r.calls++
+	r.plans = plans
+	return ImportConfirmationResult{Imported: len(plans)}, nil
+}
+
+// historicalImportPrincipal 构造具备历史导入与建项权限的管理员主体。
+// 参数：无。
+// 返回值：租户全范围主体。
+func historicalImportPrincipal() platform.Principal {
+	return platform.Principal{
+		TenantID: "tenant-1", IdentityID: "identity-1", UserID: "identity-1",
+		Roles:       []string{"admin"},
+		Permissions: map[string]bool{HistoricalImportPermission: true, "project.create": true},
+		DataScopes:  []platform.DataScope{{ScopeType: "TENANT", ScopeID: "tenant-1"}},
+	}
+}
+
+// historicalImportInput 构造一条已完结的合法导入输入。
+// 参数：无。
+// 返回值：可直接预览/提交的输入。
+func historicalImportInput() domain.HistoricalProjectInput {
+	return domain.HistoricalProjectInput{
+		SourceID: "HIST-2023-001", Name: "历史测评项目", Customer: "某客户", CustomerID: "10001",
+		ManagerIdentityID: "manager-1", OwnerOrgID: "org-1", Mode: domain.HistoricalModeArchived,
+		Items: []domain.HistoricalServiceItemInput{{
+			Seq: 1, Category: "等保测评", Site: "杭州", Status: domain.ProjectStatusFieldCompleted,
+			ReportStatus: domain.ReportPhaseArchived,
+		}},
+	}
+}
+
+func TestPreviewHistoricalImportAcceptsArchivedProject(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalImportInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Total != 1 || preview.Valid != 1 || preview.Invalid != 0 {
+		t.Fatalf("preview = %+v", preview)
+	}
+	if preview.Rows[0].DerivedStatus != domain.ProjectStatusCompleted {
+		t.Fatalf("derived = %q, want 已完成", preview.Rows[0].DerivedStatus)
+	}
+}
+
+func TestPreviewHistoricalImportRejectsUnknownStatus(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	input := historicalImportInput()
+	input.Mode = domain.HistoricalModeTakeover
+	input.Items[0].Status = "已提交"
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{input})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Invalid != 1 || len(preview.Rows[0].Errors) == 0 {
+		t.Fatalf("preview = %+v", preview)
+	}
+	if !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "不在允许集合内") {
+		t.Fatalf("errors = %v", preview.Rows[0].Errors)
+	}
+}
+
+func TestPreviewHistoricalImportRejectsAlreadyImportedSource(t *testing.T) {
+	service := &Service{
+		Repo:                    &historicalImportRepo{existing: map[string]string{"HIST-2023-001": "PJ-2023-AAAA"}},
+		HistoricalImportEnabled: true,
+	}
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalImportInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Invalid != 1 {
+		t.Fatalf("preview = %+v", preview)
+	}
+	if !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "已导入") {
+		t.Fatalf("errors = %v", preview.Rows[0].Errors)
+	}
+}
+
+func TestImportHistoricalImportRejectsWhenDisabled(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}}
+	_, err := service.ImportHistoricalImport(context.Background(), historicalImportPrincipal(), "key-1", "hash", []domain.HistoricalProjectInput{historicalImportInput()})
+	if err == nil {
+		t.Fatal("want precondition error when disabled")
+	}
+}
+
+func TestImportHistoricalImportRejectsInvalidBatch(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	input := historicalImportInput()
+	input.Mode = domain.HistoricalModeTakeover
+	input.Items[0].Status = "已提交"
+	_, err := service.ImportHistoricalImport(context.Background(), historicalImportPrincipal(), "key-1", "hash", []domain.HistoricalProjectInput{input})
+	if err == nil || !strings.Contains(err.Error(), "第 1 行") {
+		t.Fatalf("err = %v, want 行级校验失败", err)
+	}
+}
+
+func TestImportHistoricalImportWritesPlans(t *testing.T) {
+	repo := &historicalImportRepo{}
+	service := &Service{Repo: repo, HistoricalImportEnabled: true}
+	result, err := service.ImportHistoricalImport(context.Background(), historicalImportPrincipal(), "key-1", "hash", []domain.HistoricalProjectInput{historicalImportInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.calls != 1 || len(repo.plans) != 1 {
+		t.Fatalf("store calls=%d plans=%d", repo.calls, len(repo.plans))
+	}
+	if result.Imported != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	project := repo.plans[0].Project
+	if project.SourceKind != "HISTORICAL" || project.ID == "" || project.Status != domain.ProjectStatusCompleted {
+		t.Fatalf("project = %+v", project)
+	}
+	if len(repo.plans[0].Items) != 1 || repo.plans[0].Items[0].ProjectID != project.ID {
+		t.Fatalf("items = %+v", repo.plans[0].Items)
+	}
+}
+
+func TestPreviewHistoricalImportRequiresPermission(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	principal.Permissions = map[string]bool{"project.create": true}
+	if _, err := service.PreviewHistoricalImport(context.Background(), principal, []domain.HistoricalProjectInput{historicalImportInput()}); err == nil {
+		t.Fatal("want forbidden without project.history.import")
+	}
+}

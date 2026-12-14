@@ -42,6 +42,9 @@ var commercialHistoryRoutes = map[string]bool{
 	"/internal/v1/handover/responsibilities": true, "/internal/v1/handover/transfers/:item_id": true,
 	"/api/v1/navigation": true, "/api/v1/role-catalog": true, "/api/v1/rule-configuration-catalog": true,
 	"/api/v1/project-creation-capabilities": true,
+	"/api/v1/history-import/template":       true,
+	"/api/v1/history-import/batches":        true,
+	"/api/v1/history-import/batches/:id":    true,
 	"/api/v1/dashboard":                     true, "/api/v1/projects": true, "/api/v1/projects-monitoring": true,
 	"/api/v1/approved-contracts": true, "/api/v1/approved-contracts/:contractID/service-items": true,
 	// BIZ-XAPI-09：选择器搜索是只读目录查询，与上面的合同目录同属历史读取。
@@ -92,6 +95,10 @@ func commercialOperation(method, path string) core.Operation {
 		return core.EXPORT_HISTORY
 	}
 	if method == http.MethodPost && (path == "/internal/v1/reimbursement/project-references/search" || path == "/internal/v1/reimbursement/project-references/batch-validate") {
+		return core.READ_HISTORY
+	}
+	// 历史项目导入预检只读不写库，与其它导入的 template 同级；确认落库仍按 MUTATE_BUSINESS。
+	if method == http.MethodPost && path == "/api/v1/history-import/preview" {
 		return core.READ_HISTORY
 	}
 	if method == http.MethodGet && commercialHistoryRoutes[path] {

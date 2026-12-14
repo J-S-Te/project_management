@@ -292,7 +292,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	service := &application.Service{NativeEnabled: cfg.ProjectNativeEnabled, Repo: repository, Personnel: personnel, Dictionary: platform.NewDictionary(cfg.PlatformBaseURL, cfg.PlatformOwnerDirectoryClientID, cfg.PlatformOwnerDirectorySecret, cfg.PlatformOwnerDirectoryScope), Notifications: notifications, Contracts: contracts, EvidenceFiles: evidenceFiles, AuditStore: auditStore, Logger: logger,
+	service := &application.Service{NativeEnabled: cfg.ProjectNativeEnabled, HistoricalImportEnabled: cfg.ProjectHistoricalImportEnabled, HistoricalExpenseEnabled: cfg.ProjectHistoricalExpenseEnabled, Repo: repository, Personnel: personnel, Dictionary: platform.NewDictionary(cfg.PlatformBaseURL, cfg.PlatformOwnerDirectoryClientID, cfg.PlatformOwnerDirectorySecret, cfg.PlatformOwnerDirectoryScope), Notifications: notifications, Contracts: contracts, EvidenceFiles: evidenceFiles, AuditStore: auditStore, Logger: logger,
 		// BIZ-PROJECT-05：签到坐标与站点主数据的一致性格局由部署配置决定（阈值/站点缺失策略）。
 		FieldCheckIn: application.FieldCheckInPolicy{SiteDistanceMeters: cfg.FieldCheckIn.SiteDistanceMeters, SiteMissingPolicy: cfg.FieldCheckIn.SiteMissingPolicy},
 		// BIZ-PROJECT-06：缺项说明门禁的强度由部署配置决定（新装 enforce，存量升级先 advisory）。
@@ -324,6 +324,7 @@ func main() {
 		// C14：能力维度快照；可选未启用只反映在 state=disabled，不影响整体就绪。
 		Capabilities: map[string]any{
 			"native_project":       map[string]any{"enabled": cfg.ProjectNativeEnabled, "state": readinessCapabilityState(cfg.ProjectNativeEnabled)},
+			"historical_import":    map[string]any{"enabled": cfg.ProjectHistoricalImportEnabled, "state": readinessCapabilityState(cfg.ProjectHistoricalImportEnabled)},
 			"contract_integration": map[string]any{"enabled": cfg.ContractIntegrationEnabled, "state": readinessCapabilityState(cfg.ContractIntegrationEnabled)},
 			"approval_validation":  map[string]any{"enabled": cfg.ContractApprovalValidationEnabled, "state": readinessCapabilityState(cfg.ContractApprovalValidationEnabled)},
 			"contract_import":      map[string]any{"enabled": cfg.ProjectContractImportEnabled, "state": readinessCapabilityState(cfg.ProjectContractImportEnabled)},

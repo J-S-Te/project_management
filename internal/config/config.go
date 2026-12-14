@@ -12,10 +12,15 @@ import (
 )
 
 type Config struct {
-	ProjectNativeEnabled        bool
-	CentralSessionEnabled       bool
-	CentralSessionPublicBaseURL string
-	HTTPAddress                 string
+	ProjectNativeEnabled bool
+	// ProjectHistoricalImportEnabled 显式启用历史项目导入（默认关闭）。
+	ProjectHistoricalImportEnabled bool
+	// ProjectHistoricalExpenseEnabled 允许历史项目作为报销对象（默认关闭）。
+	// 历史项目多为已结算的存量记录，默认不得再进入报销链。
+	ProjectHistoricalExpenseEnabled bool
+	CentralSessionEnabled           bool
+	CentralSessionPublicBaseURL     string
+	HTTPAddress                     string
 	// TrustedProxies 是唯一允许采信 X-Real-IP / X-Forwarded-For 的直接对端集合。
 	TrustedProxies                 []string
 	MySQLDSN                       string
@@ -218,6 +223,12 @@ func Load() (Config, error) {
 	var err error
 	if c.ProjectNativeEnabled, err = strconv.ParseBool(env("PROJECT_NATIVE_ENABLED", "false")); err != nil {
 		return c, fmt.Errorf("PROJECT_NATIVE_ENABLED: %w", err)
+	}
+	if c.ProjectHistoricalImportEnabled, err = strconv.ParseBool(env("PROJECT_HISTORICAL_IMPORT_ENABLED", "false")); err != nil {
+		return c, fmt.Errorf("PROJECT_HISTORICAL_IMPORT_ENABLED: %w", err)
+	}
+	if c.ProjectHistoricalExpenseEnabled, err = strconv.ParseBool(env("PROJECT_HISTORICAL_EXPENSE_ENABLED", "false")); err != nil {
+		return c, fmt.Errorf("PROJECT_HISTORICAL_EXPENSE_ENABLED: %w", err)
 	}
 	if c.ProjectContractImportEnabled, err = strconv.ParseBool(env("PROJECT_CONTRACT_IMPORT_ENABLED", "false")); err != nil {
 		return c, fmt.Errorf("PROJECT_CONTRACT_IMPORT_ENABLED: %w", err)

@@ -1,0 +1,292 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/csv"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"github.com/j-s-te/project-management/internal/application"
+	"github.com/j-s-te/project-management/internal/domain"
+)
+
+// maximumHistoricalImportBytes 限制单个 CSV 的上传体积。
+const maximumHistoricalImportBytes = 2 << 20
+
+// historicalProjectHeaders 是 projects.csv 的表头（顺序即模板列顺序）。
+var historicalProjectHeaders = []string{
+	"source_id", "name", "customer", "customer_id", "manager_identity_id", "owner_org_id",
+	"due", "team", "category", "contract", "mode", "declared_status",
+}
+
+// historicalServiceItemHeaders 是 service_items.csv 的表头。
+var historicalServiceItemHeaders = []string{
+	"source_id", "seq", "category", "site", "site_code", "batch", "requirement", "system",
+	"system_level", "system_standard", "test_mode", "status", "report_status",
+	"planned_start", "planned_end", "team_lead_id", "project_manager_id", "engineer_ids", "required_codes",
+}
+
+// historicalImportTemplate 返回两张导入模板的 CSV 文本，供前端直接下载。
+// 参数：c 为具备 project.history.import 的请求。
+// 返回值：无；输出 {projects_csv, service_items_csv}。
+func (h *Handler) historicalImportTemplate(c *gin.Context) {
+	writeData(c, http.StatusOK, gin.H{
+		"projects_csv":      strings.Join(historicalProjectHeaders, ",") + "\n",
+		"service_items_csv": strings.Join(historicalServiceItemHeaders, ",") + "\n",
+	})
+}
+
+// previewHistoricalImport 只读预检整批历史项目，不写库。
+// 参数：c 为 multipart 请求（projects/service_items 两个 CSV 文件）。
+// 返回值：无；逐项目结论与统计。
+func (h *Handler) previewHistoricalImport(c *gin.Context) {
+	inputs, _, err := h.readHistoricalImport(c)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	preview, err := h.service.PreviewHistoricalImport(c.Request.Context(), principal(c), inputs)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, preview)
+}
+
+// importHistoricalProjects 确认导入整批历史项目。
+// 参数：c 为 multipart 请求，必须携带 Idempotency-Key。
+// 返回值：无；导入结果或明确业务错误。
+func (h *Handler) importHistoricalProjects(c *gin.Context) {
+	inputs, contentHash, err := h.readHistoricalImport(c)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	result, err := h.service.ImportHistoricalImport(c.Request.Context(), principal(c), c.GetHeader("Idempotency-Key"), contentHash, inputs)
+	if err != nil {
+		if _, keyErr := application.NormalizeImportIdempotencyKey(c.GetHeader("Idempotency-Key")); keyErr != nil {
+			writeImportIdempotencyKeyError(c, keyErr)
+			return
+		}
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, result)
+}
+
+// listHistoricalImportBatches 返回当前租户的历史导入批次。
+// 参数：c 为已鉴权请求，limit 为可选条数。
+// 返回值：无；批次摘要列表。
+func (h *Handler) listHistoricalImportBatches(c *gin.Context) {
+	limit, _ := strconv.Atoi(strings.TrimSpace(c.Query("limit")))
+	batches, err := h.service.ListHistoricalImportBatches(c.Request.Context(), principal(c), limit)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, batches)
+}
+
+// getHistoricalImportBatch 返回单个导入批次详情。
+// 参数：c 为已鉴权请求，路径参数 id 为批次号。
+// 返回值：无；批次与项目映射。
+func (h *Handler) getHistoricalImportBatch(c *gin.Context) {
+	detail, err := h.service.GetHistoricalImportBatch(c.Request.Context(), principal(c), c.Param("id"))
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, detail)
+}
+
+// readHistoricalImport 读取两张 CSV 并组装整批导入输入。
+// 参数：c 为 multipart 请求，字段 projects 与 service_items 均为 CSV。
+// 返回值：导入输入、内容指纹、校验错误。
+func (h *Handler) readHistoricalImport(c *gin.Context) ([]domain.HistoricalProjectInput, string, error) {
+	projectsContent, err := readImportCSVFile(c, "projects")
+	if err != nil {
+		return nil, "", err
+	}
+	itemsContent, err := readImportCSVFile(c, "service_items")
+	if err != nil {
+		return nil, "", err
+	}
+	combined := make([]byte, 0, len(projectsContent)+len(itemsContent)+1)
+	combined = append(combined, projectsContent...)
+	combined = append(combined, 0)
+	combined = append(combined, itemsContent...)
+	contentHash := application.ImportContentHash(combined)
+
+	projectRecords, err := parseImportCSV(projectsContent, historicalProjectHeaders)
+	if err != nil {
+		return nil, "", err
+	}
+	itemRecords, err := parseImportCSV(itemsContent, historicalServiceItemHeaders)
+	if err != nil {
+		return nil, "", err
+	}
+	itemsByProject, err := historicalItemsByProject(itemRecords)
+	if err != nil {
+		return nil, "", err
+	}
+	inputs := make([]domain.HistoricalProjectInput, 0, len(projectRecords))
+	seen := make(map[string]struct{}, len(projectRecords))
+	for index, record := range projectRecords {
+		input := domain.HistoricalProjectInput{
+			SourceID:          cell(record, 0),
+			Name:              cell(record, 1),
+			Customer:          cell(record, 2),
+			CustomerID:        cell(record, 3),
+			ManagerIdentityID: cell(record, 4),
+			OwnerOrgID:        cell(record, 5),
+			Due:               cell(record, 6),
+			Team:              cell(record, 7),
+			Category:          cell(record, 8),
+			Contract:          cell(record, 9),
+			Mode:              strings.ToUpper(cell(record, 10)),
+			DeclaredStatus:    cell(record, 11),
+		}
+		key := strings.TrimSpace(input.SourceID)
+		if key != "" {
+			if _, dup := seen[key]; !dup {
+				seen[key] = struct{}{}
+				input.Items = itemsByProject[key]
+			}
+		}
+		_ = index
+		inputs = append(inputs, input)
+	}
+	return inputs, contentHash, nil
+}
+
+// readImportCSVFile 读取并校验单个 CSV 上传文件。
+// 参数：c 为 multipart 请求，field 为文件字段名。
+// 返回值：UTF-8 内容与校验错误。
+func readImportCSVFile(c *gin.Context, field string) ([]byte, error) {
+	file, err := c.FormFile(field)
+	if err != nil || file.Size > maximumHistoricalImportBytes || !strings.EqualFold(filepath.Ext(file.Filename), ".csv") {
+		return nil, application.ValidationError("请上传 projects.csv 与 service_items.csv，单个文件不超过 2MB")
+	}
+	opened, err := file.Open()
+	if err != nil {
+		return nil, application.ErrValidation
+	}
+	defer opened.Close()
+	content, err := io.ReadAll(io.LimitReader(opened, maximumHistoricalImportBytes+1))
+	if err != nil || len(content) == 0 || len(content) > maximumHistoricalImportBytes || !utf8.Valid(content) {
+		return nil, application.ValidationError("文件为空、超过 2MB 或不是 UTF-8 编码")
+	}
+	return content, nil
+}
+
+// parseImportCSV 解析 CSV 并校验表头与单元格长度。
+// 参数：content 为文件内容，headers 为期望表头。
+// 返回值：除表头外的数据行。
+func parseImportCSV(content []byte, headers []string) ([][]string, error) {
+	reader := csv.NewReader(bytes.NewReader(content))
+	reader.FieldsPerRecord = -1
+	records := make([][]string, 0, 64)
+	for {
+		row, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, application.ValidationError("CSV 格式错误，请使用下载的模板")
+		}
+		for _, value := range row {
+			if len(value) > 2000 {
+				return nil, application.ValidationError("单元格内容过长")
+			}
+		}
+		records = append(records, row)
+	}
+	if len(records) == 0 {
+		return nil, application.ValidationError("CSV 为空，请使用下载的模板")
+	}
+	header := records[0]
+	header[0] = strings.TrimPrefix(strings.TrimSpace(header[0]), "\ufeff")
+	if len(header) < len(headers) {
+		return nil, application.ValidationError("CSV 表头列数不足，请使用下载的模板")
+	}
+	for index, expected := range headers {
+		if strings.TrimSpace(header[index]) != expected {
+			return nil, application.ValidationError("CSV 表头不匹配，请使用下载的模板")
+		}
+	}
+	return records[1:], nil
+}
+
+// historicalItemsByProject 按项目编号分组服务项行。
+// 参数：records 为 service_items.csv 数据行。
+// 返回值：编号到服务项的映射；空编号行被忽略。
+func historicalItemsByProject(records [][]string) (map[string][]domain.HistoricalServiceItemInput, error) {
+	out := make(map[string][]domain.HistoricalServiceItemInput, len(records))
+	for _, record := range records {
+		sourceID := strings.TrimSpace(cell(record, 0))
+		if sourceID == "" {
+			continue
+		}
+		seq, _ := strconv.Atoi(strings.TrimSpace(cell(record, 1)))
+		if seq <= 0 {
+			seq = len(out[sourceID]) + 1
+		}
+		item := domain.HistoricalServiceItemInput{
+			Seq:              seq,
+			Category:         cell(record, 2),
+			Site:             cell(record, 3),
+			SiteCode:         cell(record, 4),
+			Batch:            cell(record, 5),
+			Requirement:      cell(record, 6),
+			System:           cell(record, 7),
+			SystemLevel:      cell(record, 8),
+			SystemStandard:   cell(record, 9),
+			TestMode:         cell(record, 10),
+			Status:           cell(record, 11),
+			ReportStatus:     strings.ToUpper(cell(record, 12)),
+			PlannedStart:     cell(record, 13),
+			PlannedEnd:       cell(record, 14),
+			TeamLeadID:       cell(record, 15),
+			ProjectManagerID: cell(record, 16),
+			EngineerIDs:      splitImportList(cell(record, 17)),
+			RequiredCodes:    splitImportList(cell(record, 18)),
+		}
+		out[sourceID] = append(out[sourceID], item)
+	}
+	if len(out) == 0 {
+		return out, application.ValidationError("service_items.csv 没有有效数据行")
+	}
+	return out, nil
+}
+
+// cell 安全读取 CSV 行的第 index 列。
+// 参数：record 为数据行，index 为列索引。
+// 返回值：去空白后的单元格文本。
+func cell(record []string, index int) string {
+	if index >= len(record) {
+		return ""
+	}
+	return strings.TrimSpace(record[index])
+}
+
+// splitImportList 解析以分号分隔的多值单元格。
+// 参数：value 为单元格文本。
+// 返回值：去空白的值列表。
+func splitImportList(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ";")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}

@@ -39,6 +39,7 @@ const (
 	EventReportCorrectionRequested  = "REPORT_CORRECTION_REQUESTED"
 	EventReportCorrectionApproved   = "REPORT_CORRECTION_APPROVED"
 	EventReportCorrectionRejected   = "REPORT_CORRECTION_REJECTED"
+	EventHistoricalProjectImported  = "HISTORICAL_PROJECT_IMPORTED"
 	EventDeviationReported          = "DEVIATION_REPORTED"
 	EventDeviationReviewed          = "DEVIATION_REVIEWED"
 	// EventFieldCompleted 是单服务项的现场完成事件：服务项进入报告编制，
@@ -333,6 +334,9 @@ func (s *Service) AdjustDecomposition(ctx context.Context, p platform.Principal,
 	if project.SourceKind == "NATIVE" {
 		return PreconditionError("原生项目范围变更尚未启用受控审批流程")
 	}
+	if project.SourceKind == "HISTORICAL" {
+		return PreconditionError("历史导入项目不适用合同范围变更与补充协议")
+	}
 	if strings.TrimSpace(input.Reason) == "" || strings.TrimSpace(input.SupplementContractID) == "" {
 		return ErrValidation
 	}
@@ -409,6 +413,9 @@ func (s *Service) AdjustDecomposition(ctx context.Context, p platform.Principal,
 func (s *Service) verifyApprovedSupplementContract(ctx context.Context, project domain.Project, supplementContractID string) (platform.ApprovedContract, error) {
 	if project.SourceKind == "NATIVE" {
 		return platform.ApprovedContract{}, PreconditionError("原生项目不适用合同补充协议")
+	}
+	if project.SourceKind == "HISTORICAL" {
+		return platform.ApprovedContract{}, PreconditionError("历史导入项目不适用合同补充协议")
 	}
 	supplementContractID = strings.TrimSpace(supplementContractID)
 	if supplementContractID == "" {

@@ -7,9 +7,12 @@ import (
 )
 
 type Project struct {
-	SourceKind        string `json:"source_kind"`
-	SourceID          string `json:"source_id,omitempty"`
-	ScopeVersion      uint64 `json:"scope_version"`
+	SourceKind   string `json:"source_kind"`
+	SourceID     string `json:"source_id,omitempty"`
+	ScopeVersion uint64 `json:"scope_version"`
+	// HistoricalMode 只在历史导入来源上有值（ARCHIVED/TERMINATED/TAKEOVER/DISPLAY_ONLY），
+	// 用于列表筛选、详情展示与报销/统计口径排除。
+	HistoricalMode    string `json:"historical_mode,omitempty"`
 	TenantID          string `json:"-"`
 	OwnerOrgID        string `json:"owner_org_id,omitempty"`
 	ID                string `json:"id"`

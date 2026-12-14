@@ -151,7 +151,9 @@ func guardNativeScopeConfirmation(tx *gorm.DB, tenant, projectID string) error {
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND id=?", tenant, projectID).Take(&project).Error; err != nil {
 		return err
 	}
-	if project.SourceKind == "" || project.SourceKind == "CONTRACT" {
+	// 历史导入项目没有原生范围审批语义，与合同项目一样直接放行；
+	// 未知来源仍失败关闭，避免新增来源被静默当作合同处理。
+	if project.SourceKind == "" || project.SourceKind == "CONTRACT" || project.SourceKind == "HISTORICAL" {
 		return nil
 	}
 	if project.SourceKind != "NATIVE" {
@@ -180,7 +182,9 @@ func guardNativeScopeMutation(tx *gorm.DB, item serviceItemRecord) error {
 	if err != nil {
 		return err
 	}
-	if project.SourceKind == "" || project.SourceKind == "CONTRACT" {
+	// 历史导入项目没有原生范围审批语义，与合同项目一样直接放行；
+	// 未知来源仍失败关闭，避免新增来源被静默当作合同处理。
+	if project.SourceKind == "" || project.SourceKind == "CONTRACT" || project.SourceKind == "HISTORICAL" {
 		return nil
 	}
 	if project.SourceKind != "NATIVE" {
@@ -235,7 +239,7 @@ func (r *Repository) ValidateNativeScopeIfApplicable(ctx context.Context, filter
 		if err := applyProjectScope(tx.Model(&projectRecord{}), filter, "pm_project").Clauses(clause.Locking{Strength: "UPDATE"}).Where("pm_project.id=?", id).Take(&project).Error; err != nil {
 			return mapNotFound(err)
 		}
-		if project.SourceKind == "" || project.SourceKind == "CONTRACT" {
+		if project.SourceKind == "" || project.SourceKind == "CONTRACT" || project.SourceKind == "HISTORICAL" {
 			return nil
 		}
 		if project.SourceKind != "NATIVE" {

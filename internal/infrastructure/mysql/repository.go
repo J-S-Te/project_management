@@ -957,7 +957,7 @@ func unique(values []string) map[string]bool {
 // 参数：r 为持久化项目行。
 // 返回值：含显式来源及范围版本的项目。
 func projectFromRecord(r projectRecord) domain.Project {
-	return domain.Project{SourceKind: firstValue(r.SourceKind, "CONTRACT"), SourceID: firstValue(r.SourceID, firstValue(r.ContractID, r.Contract)), ScopeVersion: r.ScopeVersion, TenantID: r.TenantID, OwnerOrgID: r.OwnerOrgID, ID: r.ID, Name: r.Name, Customer: r.Customer, CustomerID: r.CustomerID, Contract: r.Contract, ContractID: r.ContractID, ContractVersion: r.ContractVersion, SupplementStatus: r.SupplementStatus, Services: r.Services, Category: r.Category, Team: r.Team, Manager: r.Manager, OwnerIdentityID: r.OwnerIdentityID, ManagerIdentityID: r.ManagerIdentityID, Status: r.Status, Progress: r.Progress, Due: r.Due, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Version: r.Version}
+	return domain.Project{SourceKind: firstValue(r.SourceKind, "CONTRACT"), SourceID: firstValue(r.SourceID, firstValue(r.ContractID, r.Contract)), ScopeVersion: r.ScopeVersion, HistoricalMode: r.HistoricalMode, TenantID: r.TenantID, OwnerOrgID: r.OwnerOrgID, ID: r.ID, Name: r.Name, Customer: r.Customer, CustomerID: r.CustomerID, Contract: r.Contract, ContractID: r.ContractID, ContractVersion: r.ContractVersion, SupplementStatus: r.SupplementStatus, Services: r.Services, Category: r.Category, Team: r.Team, Manager: r.Manager, OwnerIdentityID: r.OwnerIdentityID, ManagerIdentityID: r.ManagerIdentityID, Status: r.Status, Progress: r.Progress, Due: r.Due, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Version: r.Version}
 }
 
 func applyProjectScope(query *gorm.DB, filter platform.ScopeFilter, alias string) *gorm.DB {

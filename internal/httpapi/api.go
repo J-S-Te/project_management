@@ -273,6 +273,12 @@ func NewRouter(service *application.Service, identity Identity, audit platform.A
 	api.GET("/projects/:id/supplement-contracts", require("project.decomposition.manage"), h.listSupplementContracts)
 	api.GET("/approved-contracts/:contractID/service-items", require("project.create"), h.listApprovedContractServiceItems)
 	api.GET("/project-creation-capabilities", requireAny("project.read", "project.create"), h.projectCreationCapabilities)
+	// 历史项目导入：与 /projects/:id 同段静态/参数混用会触发 gin 路由冲突，故用独立前缀。
+	api.GET("/history-import/template", require("project.history.import"), h.historicalImportTemplate)
+	api.POST("/history-import/preview", require("project.history.import"), h.previewHistoricalImport)
+	api.POST("/history-import/commit", require("project.history.import"), h.importHistoricalProjects)
+	api.GET("/history-import/batches", require("project.history.import"), h.listHistoricalImportBatches)
+	api.GET("/history-import/batches/:id", require("project.history.import"), h.getHistoricalImportBatch)
 	api.POST("/native-projects", require("project.create"), h.createNativeProject)
 	api.GET("/projects/:id/expense-participants", require("project.expense_participant.manage"), h.expenseParticipants)
 	api.PUT("/projects/:id/expense-participants", require("project.expense_participant.manage"), h.expenseManageParticipant)
