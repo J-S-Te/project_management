@@ -206,6 +206,28 @@ func saveHistoricalProjectRows(ctx context.Context, tx *gorm.DB, batchID string,
 			return err
 		}
 	}
+	// 接管类项目写一条"自此刻起接管"的审计型事件：不改业务状态，
+	// 只让 workflow stream 与审计链能看到接管时点；其他档位不写业务事件。
+	if plan.Mode == domain.HistoricalModeTakeover {
+		payload, marshalErr := json.Marshal(map[string]any{
+			"origin_kind": "IMPORTED", "batch_id": batchID, "source_id": project.SourceID,
+			"declared_status": plan.DeclaredStatus, "derived_status": plan.DerivedStatus,
+		})
+		if marshalErr != nil {
+			return marshalErr
+		}
+		if err := tx.Create(&deliveryEventRecord{
+			ID: ulid.Make().String(), TenantID: project.TenantID, ProjectID: project.ID,
+			ServiceItemID: "", EventType: application.EventHistoricalProjectImported,
+			ActorUserID: historicalActor(ctx, project.OwnerIdentityID),
+			Payload:     payload, CreatedAt: project.CreatedAt,
+		}).Error; err != nil {
+			return err
+		}
+		if err := advanceWorkflowRevision(tx, project.TenantID, project.ID, ""); err != nil {
+			return err
+		}
+	}
 	if err := tx.Create(&historyImportItemRecord{
 		TenantID: project.TenantID, BatchID: batchID, SourceID: project.SourceID, ProjectID: project.ID,
 		Mode: plan.Mode, ItemCount: len(plan.Items), DeclaredStatus: plan.DeclaredStatus,

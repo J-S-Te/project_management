@@ -54,5 +54,7 @@ func (r *Repository) CRMCustomerProjects(
 // 返回值：可独立用于计数或分页的 GORM 查询。
 func crmCustomerProjectsQuery(db *gorm.DB, tenant, customer string) *gorm.DB {
 	return db.Model(&projectRecord{}).
-		Where("tenant_id = ? AND customer_id = ? AND source_kind = ?", tenant, customer, "CONTRACT")
+		// 客户视角需要看到历史项目：合同来源与历史导入来源并列；
+		// customer_id 仍是 CRM 数字主键，未关联客户的记录自然不出现。
+		Where("tenant_id = ? AND customer_id = ? AND source_kind IN ('CONTRACT', 'HISTORICAL')", tenant, customer)
 }

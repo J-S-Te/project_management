@@ -290,3 +290,31 @@ func splitImportList(value string) []string {
 	}
 	return out
 }
+
+// revertHistoricalImportBatch 撤销一个历史导入批次。
+// 参数：c 为具备 project.history.import 的请求，路径参数 id 为批次号。
+// 返回值：无；批次不可撤销或项目已有后续业务记录时返回冲突。
+func (h *Handler) revertHistoricalImportBatch(c *gin.Context) {
+	result, err := h.service.RevertHistoricalImportBatch(c.Request.Context(), principal(c), c.Param("id"))
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, result)
+}
+
+// reviseHistoricalProject 更正历史项目的描述性字段。
+// 参数：c 为具备 project.history.import 的请求，路径参数 sourceID 为外部编号，正文为更正内容。
+// 返回值：无；版本不匹配返回冲突，内容非法返回校验错误。
+func (h *Handler) reviseHistoricalProject(c *gin.Context) {
+	var input application.HistoricalProjectRevisionInput
+	if !decode(c, &input) {
+		return
+	}
+	project, err := h.service.ReviseHistoricalProject(c.Request.Context(), principal(c), c.Param("sourceID"), input)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, project)
+}

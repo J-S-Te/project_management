@@ -13,10 +13,24 @@ import (
 // 复用 scopeRepository 的既有接口实现，只补齐导入链路所需的三项能力。
 type historicalImportRepo struct {
 	scopeRepository
-	existing     map[string]string
-	capabilities []domain.Capability
-	plans        []domain.HistoricalProjectPlan
-	calls        int
+	existing      map[string]string
+	capabilities  []domain.Capability
+	plans         []domain.HistoricalProjectPlan
+	calls         int
+	revertedBatch string
+	revised       HistoricalProjectRevisionInput
+}
+
+func (r *historicalImportRepo) RevertHistoricalImportBatch(_ context.Context, _ string, batchID string, _ string) (HistoricalImportRevertResult, error) {
+	r.revertedBatch = batchID
+	return HistoricalImportRevertResult{BatchID: batchID, RevertedProjects: 1, RevertedItems: 2}, nil
+}
+
+func (r *historicalImportRepo) ReviseHistoricalProject(_ context.Context, _ string, sourceID string, input HistoricalProjectRevisionInput, _ string) (domain.Project, error) {
+	r.revised = input
+	return domain.Project{ID: "PJ-2023-A", TenantID: "tenant-1", SourceKind: "HISTORICAL", SourceID: sourceID,
+		Name: input.Name, Customer: input.Customer, Due: input.Due, Team: input.Team, Category: input.Category,
+		Version: input.ExpectedVersion + 1}, nil
 }
 
 // frozenChecker 模拟交接冻结检查器。
@@ -237,5 +251,51 @@ func TestPreviewHistoricalTakeoverRejectsFrozenPersonnel(t *testing.T) {
 	}
 	if preview.Invalid != 1 || !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "交接冻结") {
 		t.Fatalf("preview = %+v", preview)
+	}
+}
+
+func TestRevertHistoricalImportBatchRequiresPermission(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	principal.Permissions = map[string]bool{"project.create": true}
+	if _, err := service.RevertHistoricalImportBatch(context.Background(), principal, "batch-1"); err == nil {
+		t.Fatal("want forbidden without project.history.import")
+	}
+}
+
+func TestRevertHistoricalImportBatchDelegates(t *testing.T) {
+	repo := &historicalImportRepo{}
+	service := &Service{Repo: repo, HistoricalImportEnabled: true}
+	result, err := service.RevertHistoricalImportBatch(context.Background(), historicalImportPrincipal(), "batch-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.revertedBatch != "batch-1" || result.RevertedProjects != 1 {
+		t.Fatalf("result=%+v batch=%q", result, repo.revertedBatch)
+	}
+}
+
+func TestReviseHistoricalProjectValidatesInput(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	if _, err := service.ReviseHistoricalProject(context.Background(), principal, "HIST-1", HistoricalProjectRevisionInput{Customer: "客户", ExpectedVersion: 1}); err == nil {
+		t.Fatal("empty name must be rejected")
+	}
+	if _, err := service.ReviseHistoricalProject(context.Background(), principal, "HIST-1", HistoricalProjectRevisionInput{Name: "项目", Customer: "客户"}); err == nil {
+		t.Fatal("missing expected version must be rejected")
+	}
+}
+
+func TestReviseHistoricalProjectDelegates(t *testing.T) {
+	repo := &historicalImportRepo{}
+	service := &Service{Repo: repo, HistoricalImportEnabled: true}
+	project, err := service.ReviseHistoricalProject(context.Background(), historicalImportPrincipal(), "HIST-1", HistoricalProjectRevisionInput{
+		Name: "更正后项目", Customer: "更正后客户", Due: "2024-01-01", Team: "一组", Category: "等保测评", ExpectedVersion: 3,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.revised.ExpectedVersion != 3 || project.Name != "更正后项目" || project.Version != 4 {
+		t.Fatalf("project=%+v revised=%+v", project, repo.revised)
 	}
 }

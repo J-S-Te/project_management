@@ -230,6 +230,20 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		plan, problems, warnings := domain.ValidateHistoricalProjectInput(input, categoryEnabled, today)
 		row.Errors = append(row.Errors, problems...)
 		row.Warnings = append(row.Warnings, warnings...)
+		if row.Mode != domain.HistoricalModeTerminated {
+			for _, item := range plan.Items {
+				if item.Status == domain.ProjectStatusTerminated {
+					row.Warnings = append(row.Warnings, "包含已终止服务项，导入后该项目计入风险项目")
+					break
+				}
+			}
+		}
+		for _, item := range plan.Items {
+			if item.ReportStatus == domain.ReportPhaseArchived {
+				row.Warnings = append(row.Warnings, "报告状态为已归档，但历史导入不包含报告文件，系统内无文件可下载")
+				break
+			}
+		}
 		if strings.EqualFold(row.Mode, domain.HistoricalModeTakeover) {
 			personnel := historicalPersonnelIDs(input.Items)
 			for _, id := range personnel {
