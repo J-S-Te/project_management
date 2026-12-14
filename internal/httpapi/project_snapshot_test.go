@@ -35,7 +35,7 @@ func (r *httpSnapshotRepository) StreamProjectSnapshot(ctx context.Context, tena
 	r.tenant = tenant
 	stream := application.NewProjectSnapshotStream(ctx, tenant, l, sink)
 	now := time.Date(2026, 10, 23, 0, 0, 0, 123, time.UTC)
-	h := domain.ProjectSnapshotHeader{Type: "header", SchemaVersion: 1, TenantID: tenant, SnapshotID: "synthetic-snapshot", SourceSnapshotAt: now}
+	h := domain.ProjectSnapshotHeader{Type: "header", SchemaVersion: 2, TenantID: tenant, SnapshotID: "synthetic-snapshot", SourceSnapshotAt: now}
 	if err := stream.Begin(h); err != nil {
 		return domain.ProjectSnapshotSummary{}, err
 	}
@@ -110,9 +110,9 @@ func TestProjectSnapshotProtocolCompletesOnlyAfterCommit(t *testing.T) {
 			if len(lines) != want {
 				t.Fatalf("lines=%d", len(lines))
 			}
-			// schema_version 仍为 1；report_stage 只出现在 project 行（本例无服务项，为空串）。
+			// schema_version 升为 2；report_stage 与 source_kind 只出现在 project 行。
 			for _, line := range []string{lines[0], lines[len(lines)-1]} {
-				if !strings.Contains(line, `"schema_version":1`) || strings.Contains(line, `"report_stage"`) {
+				if !strings.Contains(line, `"schema_version":2`) || strings.Contains(line, `"report_stage"`) {
 					t.Fatalf("header/end 行不符契约: %s", line)
 				}
 			}

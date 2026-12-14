@@ -53,7 +53,7 @@ func TestProjectProjectionMatchesAuthoritativeDomain(t *testing.T) {
 				t.Fatal(err)
 			}
 			wireStage, present := fields["report_stage"]
-			if len(fields) != 24 || !present || wireStage != tc.stage || fields["created_at"] != "2026-10-23T02:00:00.000000123Z" || !strings.Contains(string(line), "中文项目") {
+			if len(fields) != 25 || !present || wireStage != tc.stage || fields["created_at"] != "2026-10-23T02:00:00.000000123Z" || !strings.Contains(string(line), "中文项目") {
 				t.Fatalf("wire fields=%s", line)
 			}
 			// 新 PM 始终输出该键：空阶段是 "" 而不是缺失、不是 null。

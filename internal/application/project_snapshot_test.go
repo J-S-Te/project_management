@@ -26,7 +26,7 @@ func (s *snapshotCollector) Project(p domain.ProjectProjection) error {
 	return s.err
 }
 func snapshotHeader() domain.ProjectSnapshotHeader {
-	return domain.ProjectSnapshotHeader{Type: "header", SchemaVersion: 1, TenantID: "tenant", SnapshotID: "snapshot", SourceSnapshotAt: time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC)}
+	return domain.ProjectSnapshotHeader{Type: "header", SchemaVersion: 2, TenantID: "tenant", SnapshotID: "snapshot", SourceSnapshotAt: time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC)}
 }
 func snapshotProject(id string) domain.ProjectProjection {
 	now := snapshotHeader().SourceSnapshotAt
@@ -154,7 +154,7 @@ func TestProjectSnapshotStreamRejectsMalformedRecords(t *testing.T) {
 			case "header type":
 				h.Type = "end"
 			case "version":
-				h.SchemaVersion = 2
+				h.SchemaVersion = 3
 			case "header tenant":
 				h.TenantID = "other"
 			case "header snapshot":
@@ -203,7 +203,7 @@ func TestProjectSnapshotStreamRejectsMalformedRecords(t *testing.T) {
 
 // TestProjectSnapshotStreamEmitsReportStageWithSchemaOne 守护 PM→DA 的增量契约：
 // project 行始终带 report_stage 键（空串表示未进入报告段，不是缺失/nulls），
-// header/end 仍为 schema_version=1，end 的 checksum 仍按实际发出的行字节计算。
+// header/end 升为 schema_version=2，end 的 checksum 仍按实际发出的行字节计算。
 func TestProjectSnapshotStreamEmitsReportStageWithSchemaOne(t *testing.T) {
 	sink := &snapshotCollector{}
 	stream := NewProjectSnapshotStream(context.Background(), "tenant", DefaultProjectSnapshotLimits(), sink)
@@ -233,7 +233,7 @@ func TestProjectSnapshotStreamEmitsReportStageWithSchemaOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sink.header.SchemaVersion != 1 || summary.SchemaVersion != 1 || summary.Type != "end" || summary.Total != len(sink.rows) {
+	if sink.header.SchemaVersion != 2 || summary.SchemaVersion != 2 || summary.Type != "end" || summary.Total != len(sink.rows) {
 		t.Fatalf("header=%+v end=%+v", sink.header, summary)
 	}
 	digest := sha256.New()

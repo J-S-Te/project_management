@@ -36,7 +36,7 @@ func (r *Repository) StreamProjectSnapshot(ctx context.Context, tenant string, l
 	// All helpers belong to this tx-bound repository, never to the original DB.
 	reader := NewRepository(tx)
 	stream := application.NewProjectSnapshotStream(ctx, tenant, limits, sink)
-	header := domain.ProjectSnapshotHeader{Type: "header", SchemaVersion: 1, TenantID: tenant, SnapshotID: ulid.Make().String(), SourceSnapshotAt: time.Now().UTC()}
+	header := domain.ProjectSnapshotHeader{Type: "header", SchemaVersion: 2, TenantID: tenant, SnapshotID: ulid.Make().String(), SourceSnapshotAt: time.Now().UTC()}
 	if err := stream.Begin(header); err != nil {
 		return empty, err
 	}

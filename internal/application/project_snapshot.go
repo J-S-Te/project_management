@@ -116,7 +116,7 @@ func (s *ProjectSnapshotStream) Begin(h domain.ProjectSnapshotHeader) error {
 	if err := s.limits.Validate(); err != nil {
 		return s.fail(err)
 	}
-	if s.started || s.sink == nil || s.tenant == "" || h.Type != "header" || h.SchemaVersion != 1 || h.TenantID != s.tenant || strings.TrimSpace(h.SnapshotID) == "" || !validSnapshotTime(h.SourceSnapshotAt) {
+	if s.started || s.sink == nil || s.tenant == "" || h.Type != "header" || (h.SchemaVersion != 1 && h.SchemaVersion != 2) || h.TenantID != s.tenant || strings.TrimSpace(h.SnapshotID) == "" || !validSnapshotTime(h.SourceSnapshotAt) {
 		return s.fail(ErrProjectSnapshotProtocol)
 	}
 	h.SourceSnapshotAt = h.SourceSnapshotAt.UTC()
@@ -166,7 +166,7 @@ func (s *ProjectSnapshotStream) Project(p domain.ProjectProjection) error {
 	return s.check()
 }
 func (s *ProjectSnapshotStream) summary(total int) domain.ProjectSnapshotSummary {
-	return domain.ProjectSnapshotSummary{Type: "end", SchemaVersion: 1, TenantID: s.tenant, SnapshotID: s.header.SnapshotID, Total: total, ChecksumSHA256: hex.EncodeToString(s.checksum.Sum(nil))}
+	return domain.ProjectSnapshotSummary{Type: "end", SchemaVersion: 2, TenantID: s.tenant, SnapshotID: s.header.SnapshotID, Total: total, ChecksumSHA256: hex.EncodeToString(s.checksum.Sum(nil))}
 }
 
 // Reserve the end record too; a response that fits only without its end is incomplete.
