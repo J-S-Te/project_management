@@ -184,6 +184,11 @@ func guardNativeScopeMutation(tx *gorm.DB, item serviceItemRecord) error {
 	}
 	// 历史导入项目没有原生范围审批语义，与合同项目一样直接放行；
 	// 未知来源仍失败关闭，避免新增来源被静默当作合同处理。
+	if project.SourceKind == "HISTORICAL" && project.HistoricalMode == domain.HistoricalModeDisplayOnly {
+		// 仅展示档位只登记事实，不参与任务流：任何交付事件都必须拒绝，
+		// 否则它会像在途项目一样被推进，并进入 SLA 与报告统计。
+		return application.PreconditionError("仅展示的历史项目不参与任务流")
+	}
 	if project.SourceKind == "" || project.SourceKind == "CONTRACT" || project.SourceKind == "HISTORICAL" {
 		return nil
 	}

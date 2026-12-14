@@ -13,9 +13,21 @@ import (
 // 复用 scopeRepository 的既有接口实现，只补齐导入链路所需的三项能力。
 type historicalImportRepo struct {
 	scopeRepository
-	existing map[string]string
-	plans    []domain.HistoricalProjectPlan
-	calls    int
+	existing     map[string]string
+	capabilities []domain.Capability
+	plans        []domain.HistoricalProjectPlan
+	calls        int
+}
+
+// frozenChecker 模拟交接冻结检查器。
+type frozenChecker struct{ frozen map[string]bool }
+
+func (c frozenChecker) ActiveFreezeUser(_ context.Context, _ string, userID string) (bool, error) {
+	return c.frozen[userID], nil
+}
+
+func (r *historicalImportRepo) ListCapabilities(context.Context, string, string) ([]domain.Capability, error) {
+	return r.capabilities, nil
 }
 
 func (r *historicalImportRepo) ListDetectionCategories(context.Context, string) ([]domain.DetectionCategory, error) {
@@ -159,5 +171,71 @@ func TestPreviewHistoricalImportRequiresPermission(t *testing.T) {
 	principal.Permissions = map[string]bool{"project.create": true}
 	if _, err := service.PreviewHistoricalImport(context.Background(), principal, []domain.HistoricalProjectInput{historicalImportInput()}); err == nil {
 		t.Fatal("want forbidden without project.history.import")
+	}
+}
+
+// historicalTakeoverInput 构造一条进行中、可继续推进的导入输入。
+// 参数：无。
+// 返回值：已满足 TAKEOVER 必填项的输入。
+func historicalTakeoverInput() domain.HistoricalProjectInput {
+	return domain.HistoricalProjectInput{
+		SourceID: "HIST-2026-002", Name: "在途历史项目", Customer: "某客户", CustomerID: "10002",
+		ManagerIdentityID: "manager-1", OwnerOrgID: "org-1", Mode: domain.HistoricalModeTakeover,
+		Items: []domain.HistoricalServiceItemInput{{
+			Seq: 1, Category: "等保测评", Site: "杭州", Status: domain.ProjectStatusInProgress,
+			PlannedStart: "2026-12-01", PlannedEnd: "2027-01-31",
+			TeamLeadID: "lead-1", ProjectManagerID: "manager-1", EngineerIDs: []string{"eng-1"},
+		}},
+	}
+}
+
+func takeoverCapabilities() []domain.Capability {
+	return []domain.Capability{
+		{ResourceID: "lead-1", Status: "ACTIVE"},
+		{ResourceID: "manager-1", Status: "ACTIVE"},
+		{ResourceID: "eng-1", Status: "ACTIVE"},
+	}
+}
+
+func TestPreviewHistoricalTakeoverRequiresCapabilityArchive(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalTakeoverInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Invalid != 1 {
+		t.Fatalf("preview = %+v", preview)
+	}
+	if !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "没有有效的能力档案") {
+		t.Fatalf("errors = %v", preview.Rows[0].Errors)
+	}
+}
+
+func TestPreviewHistoricalTakeoverAcceptsValidPersonnel(t *testing.T) {
+	service := &Service{
+		Repo:                    &historicalImportRepo{capabilities: takeoverCapabilities()},
+		HistoricalImportEnabled: true,
+	}
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalTakeoverInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Valid != 1 || preview.Rows[0].DerivedStatus != domain.ProjectStatusInProgress {
+		t.Fatalf("preview = %+v", preview)
+	}
+}
+
+func TestPreviewHistoricalTakeoverRejectsFrozenPersonnel(t *testing.T) {
+	service := &Service{
+		Repo:                    &historicalImportRepo{capabilities: takeoverCapabilities()},
+		HistoricalImportEnabled: true,
+	}
+	service.UseFreezeChecker(frozenChecker{frozen: map[string]bool{"eng-1": true}})
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalTakeoverInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Invalid != 1 || !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "交接冻结") {
+		t.Fatalf("preview = %+v", preview)
 	}
 }

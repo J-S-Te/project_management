@@ -811,7 +811,7 @@ func (r *Repository) Dashboard(ctx context.Context, filter platform.ScopeFilter)
 	result := domain.Dashboard{StatusCounts: map[string]int{}, ReportStageCounts: map[string]int{}}
 	// 统计口径必须与列表/详情一致：先派生唯一状态，再计数，避免仪表盘与项目列表对不上。
 	var projects []projectRecord
-	if err := applyProjectScope(r.db.WithContext(ctx).Model(&projectRecord{}), filter, "pm_project").Select("id, status, supplement_status").Find(&projects).Error; err != nil {
+	if err := applyHistoricalStatisticsExclusion(applyProjectScope(r.db.WithContext(ctx).Model(&projectRecord{}), filter, "pm_project")).Select("id, status, supplement_status").Find(&projects).Error; err != nil {
 		return result, err
 	}
 	inputs, err := r.projectStatusInputs(ctx, filter.TenantID, projectIDsOf(projects))

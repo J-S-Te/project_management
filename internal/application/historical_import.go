@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -63,6 +64,12 @@ type historicalCategoryReader interface {
 // historicalSourceLookup 查询已导入的历史项目编号，用于幂等提示。
 type historicalSourceLookup interface {
 	HistoricalProjectIDs(context.Context, string, []string) (map[string]string, error)
+}
+
+// historicalCapabilityReader 读取人员能力档案：接管类项目的人员必须已有有效档案，
+// 否则导入后第一次能力校验就会被拒绝。
+type historicalCapabilityReader interface {
+	ListCapabilities(context.Context, string, string) ([]domain.Capability, error)
 }
 
 // historicalImportStore 在一个事务内写入整批历史项目并登记幂等台账。
@@ -172,6 +179,10 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		_, ok := enabled[strings.TrimSpace(category)]
 		return ok
 	}
+	capabilityIDs, err := s.historicalPersonnelCapabilities(ctx, p.TenantID, inputs)
+	if err != nil {
+		return nil, preview, err
+	}
 
 	sourceIDs := make([]string, 0, len(inputs))
 	seen := make(map[string]int, len(inputs))
@@ -219,6 +230,23 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		plan, problems, warnings := domain.ValidateHistoricalProjectInput(input, categoryEnabled, today)
 		row.Errors = append(row.Errors, problems...)
 		row.Warnings = append(row.Warnings, warnings...)
+		if strings.EqualFold(row.Mode, domain.HistoricalModeTakeover) {
+			personnel := historicalPersonnelIDs(input.Items)
+			for _, id := range personnel {
+				if _, ok := capabilityIDs[id]; !ok {
+					row.Errors = append(row.Errors, fmt.Sprintf("人员 %s 没有有效的能力档案，接管后无法通过能力校验", id))
+				}
+			}
+			for _, id := range personnel {
+				if freezeErr := s.ensurePersonnelNotFrozen(ctx, p.TenantID, id); freezeErr != nil {
+					if !errors.Is(freezeErr, ErrManagerFrozenByHandover) {
+						return nil, preview, freezeErr
+					}
+					row.Errors = append(row.Errors, fmt.Sprintf("人员 %s 处于交接冻结中，不能承接历史项目", id))
+					break
+				}
+			}
+		}
 		if len(row.Errors) == 0 {
 			row.Status = "READY"
 			row.DeclaredStatus = plan.DeclaredStatus
@@ -332,4 +360,68 @@ func (s *Service) GetHistoricalImportBatch(ctx context.Context, p platform.Princ
 		return HistoricalImportBatchDetail{}, fmt.Errorf("historical import batch reader unavailable")
 	}
 	return reader.GetHistoricalImportBatch(ctx, p.TenantID, strings.TrimSpace(batchID))
+}
+
+// historicalPersonnelCapabilities 载入接管类历史项目所需的人员能力档案编号集合。
+// 参数：ctx 为请求，tenant 为租户，inputs 为整批输入。
+// 返回值：有效档案的资源编号/用户编号集合；无接管项目时返回空集合，不读取目录。
+func (s *Service) historicalPersonnelCapabilities(ctx context.Context, tenant string, inputs []domain.HistoricalProjectInput) (map[string]struct{}, error) {
+	needs := false
+	for _, input := range inputs {
+		if strings.EqualFold(strings.TrimSpace(input.Mode), domain.HistoricalModeTakeover) && len(input.Items) > 0 {
+			needs = true
+			break
+		}
+	}
+	if !needs {
+		return map[string]struct{}{}, nil
+	}
+	reader, ok := s.Repo.(historicalCapabilityReader)
+	if !ok {
+		return nil, PreconditionError("人员能力档案不可用，无法校验接管人员")
+	}
+	known, err := reader.ListCapabilities(ctx, tenant, "PERSON")
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]struct{}, len(known))
+	for _, capability := range known {
+		if !strings.EqualFold(strings.TrimSpace(capability.Status), "ACTIVE") {
+			continue
+		}
+		if id := strings.TrimSpace(capability.ResourceID); id != "" {
+			out[id] = struct{}{}
+		}
+		if id := strings.TrimSpace(capability.UserID); id != "" {
+			out[id] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+// historicalPersonnelIDs 汇总一个项目内所有承担实施责任的人员标识。
+// 参数：items 为历史服务项输入。
+// 返回值：去重后的团队负责人、项目经理与工程师标识。
+func historicalPersonnelIDs(items []domain.HistoricalServiceItemInput) []string {
+	seen := make(map[string]struct{}, len(items)*2)
+	out := make([]string, 0, len(items)*2)
+	add := func(id string) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	for _, item := range items {
+		add(item.TeamLeadID)
+		add(item.ProjectManagerID)
+		for _, id := range item.EngineerIDs {
+			add(id)
+		}
+	}
+	return out
 }

@@ -471,6 +471,9 @@ func applyProjectEvent(tx *gorm.DB, project *projectRecord, event domain.Deliver
 	// 历史导入项目没有系统内合同，合同范围/补充协议事件对它不成立：
 	// 明确拒绝而不是让事件把它推进「补充协议处理中」，避免历史项目卡在无法闭环的状态。
 	if project.SourceKind == "HISTORICAL" {
+		if project.HistoricalMode == domain.HistoricalModeDisplayOnly {
+			return application.PreconditionError("仅展示的历史项目不参与任务流")
+		}
 		if event.Type == application.EventScopeChangeDetected || event.Type == application.EventDecompositionAdjusted || event.Type == application.EventSupplementClosed {
 			return application.PreconditionError("历史导入项目不适用合同范围变更与补充协议")
 		}

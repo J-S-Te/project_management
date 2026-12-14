@@ -56,7 +56,7 @@ func (r *Repository) LoadProjectMonitoringPage(ctx context.Context, filter platf
 		// 派生状态/报告阶段的分组与过滤都需要服务项聚合 join：
 		// 状态计数必须对同一派生表达式分组（不能按存储列 pm_project.status），
 		// 报告阶段过滤需要同一聚合里的 lowest_report_phase。join 每个查询只加一次。
-		query := applyProjectScope(r.db.WithContext(ctx).Table("pm_project"), filter, "pm_project").
+		query := applyHistoricalStatisticsExclusion(applyProjectScope(r.db.WithContext(ctx).Table("pm_project"), filter, "pm_project")).
 			Joins(derivedProjectStatusJoin(), filter.TenantID).
 			Where("pm_project.status <> ?", domain.ProjectStatusCompleted)
 		if keyword := strings.TrimSpace(input.Keyword); keyword != "" {

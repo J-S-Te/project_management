@@ -163,6 +163,8 @@ func snapshotSQLTime(value any) (time.Time, error) {
 }
 
 func snapshotProjectsQuery(db *gorm.DB, tenant, cursor string, limit int) *gorm.DB {
+	// 仅展示历史项目不进数据看板：快照是数析聚合的唯一入口。
+	db = applyHistoricalStatisticsExclusion(db)
 	if db.Dialector.Name() == "mysql" {
 		// MySQL schema defaults to unicode_ci; use byte comparison for protocol IDs.
 		return db.Where("tenant_id = ? AND BINARY id > BINARY ?", tenant, cursor).Order("BINARY id ASC").Limit(limit)
