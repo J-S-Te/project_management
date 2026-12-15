@@ -840,7 +840,7 @@ func (r *Repository) Dashboard(ctx context.Context, filter platform.ScopeFilter)
 		}
 	}
 	var count int64
-	if err := applyServiceItemScope(r.db.WithContext(ctx).Model(&serviceItemRecord{}), r.db.WithContext(ctx), filter).Count(&count).Error; err != nil {
+	if err := applyHistoricalStatisticsExclusionToServiceItems(applyServiceItemScope(r.db.WithContext(ctx).Model(&serviceItemRecord{}), r.db.WithContext(ctx), filter)).Count(&count).Error; err != nil {
 		return result, err
 	}
 	result.ServiceItems = int(count)

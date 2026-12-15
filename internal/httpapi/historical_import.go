@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/csv"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -17,6 +18,10 @@ import (
 
 // maximumHistoricalImportBytes 限制单个 CSV 的上传体积。
 const maximumHistoricalImportBytes = 2 << 20
+
+// maximumHistoricalImportRequestBytes 限制整个 multipart 请求体上限（两张 CSV + 表单开销），
+// 在 FormFile/ParseMultipartForm 之前生效，避免超大请求先落盘/进内存再被拒绝。
+const maximumHistoricalImportRequestBytes = 2*maximumHistoricalImportBytes + 1<<20
 
 // historicalProjectHeaders 是 projects.csv 的表头（顺序即模板列顺序）。
 var historicalProjectHeaders = []string{
@@ -45,6 +50,7 @@ func (h *Handler) historicalImportTemplate(c *gin.Context) {
 // 参数：c 为 multipart 请求（projects/service_items 两个 CSV 文件）。
 // 返回值：无；逐项目结论与统计。
 func (h *Handler) previewHistoricalImport(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maximumHistoricalImportRequestBytes)
 	inputs, _, err := h.readHistoricalImport(c)
 	if err != nil {
 		writeServiceError(c, err)
@@ -62,6 +68,7 @@ func (h *Handler) previewHistoricalImport(c *gin.Context) {
 // 参数：c 为 multipart 请求，必须携带 Idempotency-Key。
 // 返回值：无；导入结果或明确业务错误。
 func (h *Handler) importHistoricalProjects(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maximumHistoricalImportRequestBytes)
 	inputs, contentHash, err := h.readHistoricalImport(c)
 	if err != nil {
 		writeServiceError(c, err)
@@ -123,11 +130,11 @@ func (h *Handler) readHistoricalImport(c *gin.Context) ([]domain.HistoricalProje
 	combined = append(combined, itemsContent...)
 	contentHash := application.ImportContentHash(combined)
 
-	projectRecords, err := parseImportCSV(projectsContent, historicalProjectHeaders)
+	projectRecords, err := parseImportCSV(projectsContent, historicalProjectHeaders, domain.MaxHistoricalProjects)
 	if err != nil {
 		return nil, "", err
 	}
-	itemRecords, err := parseImportCSV(itemsContent, historicalServiceItemHeaders)
+	itemRecords, err := parseImportCSV(itemsContent, historicalServiceItemHeaders, application.MaxHistoricalItemsPerBatch)
 	if err != nil {
 		return nil, "", err
 	}
@@ -185,10 +192,10 @@ func readImportCSVFile(c *gin.Context, field string) ([]byte, error) {
 	return content, nil
 }
 
-// parseImportCSV 解析 CSV 并校验表头与单元格长度。
-// 参数：content 为文件内容，headers 为期望表头。
-// 返回值：除表头外的数据行。
-func parseImportCSV(content []byte, headers []string) ([][]string, error) {
+// parseImportCSV 解析 CSV 并校验表头、单元格长度与数据行数上限。
+// 参数：content 为文件内容，headers 为期望表头，maxDataRows 为数据行数上限。
+// 返回值：除表头外的数据行；超限在读取阶段立即返回 422，不先构造整批结构。
+func parseImportCSV(content []byte, headers []string, maxDataRows int) ([][]string, error) {
 	reader := csv.NewReader(bytes.NewReader(content))
 	reader.FieldsPerRecord = -1
 	records := make([][]string, 0, 64)
@@ -206,6 +213,9 @@ func parseImportCSV(content []byte, headers []string) ([][]string, error) {
 			}
 		}
 		records = append(records, row)
+		if maxDataRows > 0 && len(records)-1 > maxDataRows {
+			return nil, application.ValidationError(fmt.Sprintf("数据行数超过上限（最多 %d 行）", maxDataRows))
+		}
 	}
 	if len(records) == 0 {
 		return nil, application.ValidationError("CSV 为空，请使用下载的模板")
@@ -235,7 +245,16 @@ func historicalItemsByProject(records [][]string) (map[string][]domain.Historica
 		}
 		seq, _ := strconv.Atoi(strings.TrimSpace(cell(record, 1)))
 		if seq <= 0 {
-			seq = len(out[sourceID]) + 1
+			// 自动编号必须避让同项目已出现的显式/自动序号，避免先显式 2 再自动 2 撞号。
+			used := make(map[int]struct{}, len(out[sourceID])+1)
+			for _, existing := range out[sourceID] {
+				used[existing.Seq] = struct{}{}
+			}
+			for seq = len(out[sourceID]) + 1; ; seq++ {
+				if _, dup := used[seq]; !dup {
+					break
+				}
+			}
 		}
 		item := domain.HistoricalServiceItemInput{
 			Seq:              seq,

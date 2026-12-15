@@ -11,6 +11,7 @@ import (
 	"github.com/j-s-te/project-management/internal/application"
 	"github.com/j-s-te/project-management/internal/auditctx"
 	"github.com/j-s-te/project-management/internal/domain"
+	"github.com/j-s-te/project-management/internal/platform"
 	"github.com/oklog/ulid/v2"
 	"gorm.io/gorm"
 )
@@ -80,10 +81,16 @@ func (r *Repository) RunHistoricalImport(ctx context.Context, op application.Imp
 	if len(plans) == 0 || op.TenantID == "" || op.IdempotencyKey == "" || batch.ID == "" {
 		return application.ImportConfirmationResult{}, application.ErrValidation
 	}
+	// 租户归属不变量：计划必须显式绑定调用主体租户，否则拒绝而不是写入空租户。
+	for _, plan := range plans {
+		if plan.Project.TenantID == "" || plan.Project.TenantID != op.TenantID {
+			return application.ImportConfirmationResult{}, application.ErrValidation
+		}
+	}
 	if existing, found, err := r.findImportOperation(ctx, op.TenantID, op.IdempotencyKey); err != nil {
 		return application.ImportConfirmationResult{}, err
 	} else if found {
-		if existing.RequestHash != op.RequestHash {
+		if existing.OperationType != op.OperationType || existing.RequestHash != op.RequestHash {
 			return application.ImportConfirmationResult{}, application.IdempotencyConflictError("该 Idempotency-Key 已用于另一份导入内容，请重新预检后再确认")
 		}
 		var replayed application.ImportConfirmationResult
@@ -151,6 +158,11 @@ func (r *Repository) RunHistoricalImport(ctx context.Context, op application.Imp
 		if !found {
 			return application.ImportConfirmationResult{}, err
 		}
+		// 并发回退分支同样必须比对操作类型与请求摘要：同键不同内容只能冲突，
+		// 绝不能把先到者的成功结果当成后到者的结果回放。
+		if existing.OperationType != op.OperationType || existing.RequestHash != op.RequestHash {
+			return application.ImportConfirmationResult{}, application.IdempotencyConflictError("该 Idempotency-Key 已用于另一份导入内容，请重新预检后再确认")
+		}
 		var replayed application.ImportConfirmationResult
 		if strings.TrimSpace(existing.ResponseJSON) != "" {
 			if unmarshalErr := json.Unmarshal([]byte(existing.ResponseJSON), &replayed); unmarshalErr != nil {
@@ -191,6 +203,12 @@ func saveHistoricalProjectRows(ctx context.Context, tx *gorm.DB, batchID string,
 		if err != nil {
 			return err
 		}
+		// 直接落在「待分配」的特殊方法项必须同时进入技术总监复核窗口，
+		// 与正常建项/确认拆解同一口径，不能靠导入跳过必做复核。
+		techReviewStatus := "NONE"
+		if plan.Mode == domain.HistoricalModeTakeover && item.Special == "是" && item.Status == domain.ServiceItemStatusPendingAssign {
+			techReviewStatus = "PENDING"
+		}
 		record := serviceItemRecord{
 			ID: item.ID, TenantID: project.TenantID, ProjectID: project.ID, SourceServiceID: item.SourceServiceID,
 			Batch: item.Batch, Site: item.Site, SiteCode: item.SiteCode, Category: item.Category,
@@ -199,7 +217,7 @@ func saveHistoricalProjectRows(ctx context.Context, tx *gorm.DB, batchID string,
 			TeamLeadID: item.TeamLeadID, ProjectManagerID: item.ProjectManagerID,
 			EngineerIDs: jsonValue(item.EngineerIDs), RequiredCodes: jsonValue(item.RequiredCodes),
 			PlannedStart: plannedStart, PlannedEnd: plannedEnd, ConflictStatus: item.ConflictStatus,
-			TechReviewStatus: "NONE", ReportStatus: item.ReportStatus, Status: item.Status,
+			TechReviewStatus: techReviewStatus, ReportStatus: item.ReportStatus, Status: item.Status,
 			Version: 1, StatusChangedAt: &project.CreatedAt, CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt,
 		}
 		if err := tx.Create(&record).Error; err != nil {
@@ -281,22 +299,27 @@ func saveHistoricalProjectAudit(ctx context.Context, tx *gorm.DB, project domain
 }
 
 // ListHistoricalImportBatches 返回当前租户的导入批次（稳定分页，新建在前）。
-// 参数：ctx 为请求，tenant 为租户，limit 为每页条数，offset 为偏移。
-// 返回值：批次摘要与总数。
-func (r *Repository) ListHistoricalImportBatches(ctx context.Context, tenant string, limit, offset int) ([]application.HistoricalImportBatchSummary, int64, error) {
+// 参数：ctx 为请求，tenant 为租户，limit 为每页条数，offset 为偏移，filter 为数据范围。
+// 返回值：调用者数据范围内的批次摘要与总数；非全范围主体只看到自身范围内项目所属的批次。
+func (r *Repository) ListHistoricalImportBatches(ctx context.Context, tenant string, limit, offset int, filter platform.ScopeFilter) ([]application.HistoricalImportBatchSummary, int64, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	if offset < 0 {
 		offset = 0
 	}
+	base := r.db.WithContext(ctx).Model(&historyImportBatchRecord{}).Where("tenant_id = ?", tenant)
+	if !filter.AllowAll {
+		scoped := applyProjectScope(r.db.WithContext(ctx).Model(&projectRecord{}).Select("id"), filter, "pm_project")
+		base = base.Where("EXISTS (SELECT 1 FROM pm_history_import_item hi WHERE hi.tenant_id = pm_history_import_batch.tenant_id AND hi.batch_id = pm_history_import_batch.id AND hi.project_id IN (?))", scoped)
+	}
 	var total int64
-	if err := r.db.WithContext(ctx).Model(&historyImportBatchRecord{}).Where("tenant_id = ?", tenant).Count(&total).Error; err != nil {
+	if err := base.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	rows := make([]historyImportBatchRecord, 0, limit)
 	// created_at 可能相同（同毫秒批量），追加 id 作为确定性次序，避免分页抖动。
-	if err := r.db.WithContext(ctx).Where("tenant_id = ?", tenant).Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+	if err := base.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	out := make([]application.HistoricalImportBatchSummary, 0, len(rows))
@@ -313,7 +336,7 @@ func (r *Repository) ListHistoricalImportBatches(ctx context.Context, tenant str
 // GetHistoricalImportBatch 返回单个批次及其项目映射。
 // 参数：ctx 为请求，tenant 为租户，batchID 为批次号。
 // 返回值：批次详情；不存在时返回 ErrNotFound。
-func (r *Repository) GetHistoricalImportBatch(ctx context.Context, tenant, batchID string) (application.HistoricalImportBatchDetail, error) {
+func (r *Repository) GetHistoricalImportBatch(ctx context.Context, tenant, batchID string, filter platform.ScopeFilter) (application.HistoricalImportBatchDetail, error) {
 	var row historyImportBatchRecord
 	err := r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, batchID).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -323,8 +346,17 @@ func (r *Repository) GetHistoricalImportBatch(ctx context.Context, tenant, batch
 		return application.HistoricalImportBatchDetail{}, err
 	}
 	items := make([]historyImportItemRecord, 0, 16)
-	if err := r.db.WithContext(ctx).Where("tenant_id = ? AND batch_id = ?", tenant, batchID).Order("source_id").Find(&items).Error; err != nil {
+	itemsQuery := r.db.WithContext(ctx).Where("tenant_id = ? AND batch_id = ?", tenant, batchID)
+	if !filter.AllowAll {
+		// 受限范围只看到自身数据范围内的项目映射；范围内为空则按不存在处理，避免泄漏批次/项目存在性。
+		scoped := applyProjectScope(r.db.WithContext(ctx).Model(&projectRecord{}).Select("id"), filter, "pm_project")
+		itemsQuery = itemsQuery.Where("project_id IN (?)", scoped)
+	}
+	if err := itemsQuery.Order("source_id").Find(&items).Error; err != nil {
 		return application.HistoricalImportBatchDetail{}, err
+	}
+	if !filter.AllowAll && len(items) == 0 {
+		return application.HistoricalImportBatchDetail{}, application.ErrNotFound
 	}
 	detail := application.HistoricalImportBatchDetail{Batch: application.HistoricalImportBatchSummary{
 		ID: row.ID, Mode: row.Mode, SourceName: row.SourceName, Status: row.Status,

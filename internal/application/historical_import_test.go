@@ -21,12 +21,12 @@ type historicalImportRepo struct {
 	revised       HistoricalProjectRevisionInput
 }
 
-func (r *historicalImportRepo) RevertHistoricalImportBatch(_ context.Context, _ string, batchID string, _ string) (HistoricalImportRevertResult, error) {
+func (r *historicalImportRepo) RevertHistoricalImportBatch(_ context.Context, _ string, batchID string, _ string, _ platform.ScopeFilter) (HistoricalImportRevertResult, error) {
 	r.revertedBatch = batchID
 	return HistoricalImportRevertResult{BatchID: batchID, RevertedProjects: 1, RevertedItems: 2}, nil
 }
 
-func (r *historicalImportRepo) ReviseHistoricalProject(_ context.Context, _ string, sourceID string, input HistoricalProjectRevisionInput, _ string) (domain.Project, error) {
+func (r *historicalImportRepo) ReviseHistoricalProject(_ context.Context, _ string, sourceID string, input HistoricalProjectRevisionInput, _ string, _ platform.ScopeFilter) (domain.Project, error) {
 	r.revised = input
 	return domain.Project{ID: "PJ-2023-A", TenantID: "tenant-1", SourceKind: "HISTORICAL", SourceID: sourceID,
 		Name: input.Name, Customer: input.Customer, Due: input.Due, Team: input.Team, Category: input.Category,
@@ -133,8 +133,12 @@ func TestPreviewHistoricalImportRejectsAlreadyImportedSource(t *testing.T) {
 	if preview.Invalid != 1 {
 		t.Fatalf("preview = %+v", preview)
 	}
-	if !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "已导入") {
+	joined := strings.Join(preview.Rows[0].Errors, "；")
+	if !strings.Contains(joined, "已存在") {
 		t.Fatalf("errors = %v", preview.Rows[0].Errors)
+	}
+	if strings.Contains(joined, "PJ-2023-AAAA") {
+		t.Fatalf("preview must not echo internal project id: %v", preview.Rows[0].Errors)
 	}
 }
 
@@ -173,6 +177,10 @@ func TestImportHistoricalImportWritesPlans(t *testing.T) {
 	project := repo.plans[0].Project
 	if project.SourceKind != "HISTORICAL" || project.ID == "" || project.Status != domain.ProjectStatusCompleted {
 		t.Fatalf("project = %+v", project)
+	}
+	// 租户归属必须在落库前写入：漏设会让整批数据落到空租户并形成跨租户 source_id 抢占。
+	if project.TenantID != "tenant-1" || project.OwnerIdentityID != "identity-1" {
+		t.Fatalf("tenant=%q owner=%q", project.TenantID, project.OwnerIdentityID)
 	}
 	if len(repo.plans[0].Items) != 1 || repo.plans[0].Items[0].ProjectID != project.ID {
 		t.Fatalf("items = %+v", repo.plans[0].Items)
@@ -306,14 +314,15 @@ type historicalImportBatchFake struct {
 	gotLimit  int
 	gotOffset int
 	total     int64
+	gotFilter platform.ScopeFilter
 }
 
-func (f *historicalImportBatchFake) ListHistoricalImportBatches(_ context.Context, _ string, limit, offset int) ([]HistoricalImportBatchSummary, int64, error) {
-	f.gotLimit, f.gotOffset = limit, offset
+func (f *historicalImportBatchFake) ListHistoricalImportBatches(_ context.Context, _ string, limit, offset int, filter platform.ScopeFilter) ([]HistoricalImportBatchSummary, int64, error) {
+	f.gotLimit, f.gotOffset, f.gotFilter = limit, offset, filter
 	return []HistoricalImportBatchSummary{{ID: "batch-1"}}, f.total, nil
 }
 
-func (f *historicalImportBatchFake) GetHistoricalImportBatch(context.Context, string, string) (HistoricalImportBatchDetail, error) {
+func (f *historicalImportBatchFake) GetHistoricalImportBatch(context.Context, string, string, platform.ScopeFilter) (HistoricalImportBatchDetail, error) {
 	return HistoricalImportBatchDetail{}, nil
 }
 
@@ -340,5 +349,55 @@ func TestListHistoricalImportBatchesPaginates(t *testing.T) {
 	}
 	if _, err := service.ListHistoricalImportBatches(context.Background(), platform.Principal{TenantID: "tenant-1"}, 1, 20); err == nil {
 		t.Fatal("want forbidden without project.history.import")
+	}
+}
+
+func TestPreviewHistoricalImportRejectsOwnerOrgOutsideSelfScope(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	// 仅 SELF 范围：没有组织范围列表，任意负责组织都不应通过（修复前该分支被整体跳过）。
+	principal.DataScopes = []platform.DataScope{{ScopeType: "SELF", ScopeID: "identity-1"}}
+	preview, err := service.PreviewHistoricalImport(context.Background(), principal, []domain.HistoricalProjectInput{historicalImportInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Invalid != 1 || !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "所属组织不在当前账号的数据范围内") {
+		t.Fatalf("preview = %+v", preview)
+	}
+}
+
+func TestListHistoricalImportBatchesPassesScopeFilter(t *testing.T) {
+	repo := &historicalImportBatchFake{total: 1}
+	service := &Service{Repo: repo, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	principal.DataScopes = []platform.DataScope{{ScopeType: "ORG", ScopeID: "org-1"}}
+	if _, err := service.ListHistoricalImportBatches(context.Background(), principal, 1, 20); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.gotFilter.AllowAll || len(repo.gotFilter.OrganizationIDs) != 1 || repo.gotFilter.OrganizationIDs[0] != "org-1" {
+		t.Fatalf("filter = %+v, want ORG org-1", repo.gotFilter)
+	}
+}
+
+func TestHistoricalAdminEndpointsRequireCreateRole(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	principal.Roles = []string{"viewer"}
+	if _, err := service.RevertHistoricalImportBatch(context.Background(), principal, "batch-1"); err == nil {
+		t.Fatal("want forbidden without project.create role")
+	}
+	if _, err := service.ReviseHistoricalProject(context.Background(), principal, "HIST-1", HistoricalProjectRevisionInput{
+		Name: "项目", Customer: "客户", ExpectedVersion: 1,
+	}); err == nil {
+		t.Fatal("want forbidden without project.create role")
+	}
+}
+
+func TestReviseHistoricalProjectRejectsInvalidSourceID(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true}
+	if _, err := service.ReviseHistoricalProject(context.Background(), historicalImportPrincipal(), "bad\nid", HistoricalProjectRevisionInput{
+		Name: "项目", Customer: "客户", ExpectedVersion: 1,
+	}); err == nil {
+		t.Fatal("want validation error for control characters in source id")
 	}
 }

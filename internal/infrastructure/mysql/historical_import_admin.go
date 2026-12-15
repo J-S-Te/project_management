@@ -10,6 +10,7 @@ import (
 	"github.com/j-s-te/project-management/internal/application"
 	"github.com/j-s-te/project-management/internal/auditctx"
 	"github.com/j-s-te/project-management/internal/domain"
+	"github.com/j-s-te/project-management/internal/platform"
 	"github.com/oklog/ulid/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -18,13 +19,15 @@ import (
 // ReviseHistoricalProject 更正历史项目的描述性字段，生命周期字段保持不变。
 // 参数：ctx 为请求，tenant 为租户，sourceID 为外部编号，input 为更正内容，actor 为操作人。
 // 返回值：更新后的项目；版本不匹配返回冲突，项目不存在返回未找到。
-func (r *Repository) ReviseHistoricalProject(ctx context.Context, tenant, sourceID string, input application.HistoricalProjectRevisionInput, actor string) (domain.Project, error) {
+func (r *Repository) ReviseHistoricalProject(ctx context.Context, tenant, sourceID string, input application.HistoricalProjectRevisionInput, actor string, filter platform.ScopeFilter) (domain.Project, error) {
 	var result domain.Project
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row projectRecord
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("tenant_id=? AND source_kind=? AND source_id=?", tenant, "HISTORICAL", sourceID).
-			Take(&row).Error
+		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id=? AND source_kind=? AND source_id=?", tenant, "HISTORICAL", sourceID)
+		// 数据范围外的项目按不存在处理，避免泄漏存在性。
+		query = applyProjectScope(query, filter, "pm_project")
+		err := query.Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return application.ErrNotFound
 		}
@@ -58,7 +61,7 @@ func (r *Repository) ReviseHistoricalProject(ctx context.Context, tenant, source
 // RevertHistoricalImportBatch 撤销一个历史导入批次。
 // 参数：ctx 为请求，tenant 为租户，batchID 为批次号，actor 为操作人。
 // 返回值：撤销统计；批次不可撤销或项目已有后续业务记录时返回冲突。
-func (r *Repository) RevertHistoricalImportBatch(ctx context.Context, tenant, batchID, actor string) (application.HistoricalImportRevertResult, error) {
+func (r *Repository) RevertHistoricalImportBatch(ctx context.Context, tenant, batchID, actor string, filter platform.ScopeFilter) (application.HistoricalImportRevertResult, error) {
 	result := application.HistoricalImportRevertResult{BatchID: batchID}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var batch historyImportBatchRecord
@@ -73,7 +76,10 @@ func (r *Repository) RevertHistoricalImportBatch(ctx context.Context, tenant, ba
 			return application.ReasonError{Kind: application.ErrConflict, Reason: "该批次已撤销或不可撤销"}
 		}
 		items := make([]historyImportItemRecord, 0, batch.TotalProjects)
-		if err := tx.Where("tenant_id=? AND batch_id=?", tenant, batchID).Find(&items).Error; err != nil {
+		// 锁定读：与事件路径（先服务项后项目）保持同一锁序，避免撤销计数快照看不到
+		// 随后提交的事件却仍删除项目（TOCTOU）。所有锁定读都在一致性读之前完成，
+		// 使后续计数快照建立在已持锁之后。
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND batch_id=?", tenant, batchID).Find(&items).Error; err != nil {
 			return err
 		}
 		if len(items) == 0 {
@@ -84,6 +90,27 @@ func (r *Repository) RevertHistoricalImportBatch(ctx context.Context, tenant, ba
 		for _, item := range items {
 			projectIDs = append(projectIDs, item.ProjectID)
 			totalItems += item.ItemCount
+		}
+		// 锁序与事件路径一致：先服务项（按项目集合）后项目行。
+		var lockedServiceItems []serviceItemRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id=? AND project_id IN ?", tenant, projectIDs).Find(&lockedServiceItems).Error; err != nil {
+			return err
+		}
+		var lockedProjects []projectRecord
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id=? AND id IN ?", tenant, projectIDs).Find(&lockedProjects).Error; err != nil {
+			return err
+		}
+		if !filter.AllowAll {
+			// 批次内必须全部落在调用者数据范围内；任一项目越界即拒绝，避免跨组织批量删除。
+			var visible int64
+			if err := applyProjectScope(tx.Model(&projectRecord{}).Where("tenant_id=? AND id IN ?", tenant, projectIDs), filter, "pm_project").Count(&visible).Error; err != nil {
+				return err
+			}
+			if int(visible) != len(projectIDs) {
+				return application.ErrForbidden
+			}
 		}
 		// 撤销只在"没有任何后续业务痕迹"时允许：导入事件本身不计入，
 		// 但任何人工推进、报告台账、资源用量与报销参与人都意味着项目已被使用。

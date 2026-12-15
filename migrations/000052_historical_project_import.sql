@@ -9,7 +9,18 @@
 --
 -- 已应用的 000040 迁移不可修改（迁移器按 sha256 记账），故在此重建约束。
 
-ALTER TABLE pm_project DROP CHECK chk_pm_project_source;
+-- 可重入：仅在约束存在时删除。若后续 ALTER 失败（DDL 隐式提交），重跑时不会因
+-- "check 不存在" 卡死；后面的多子句 ALTER 在 MySQL 8.0 是单条原子 DDL。
+SET @pm_hist_source_check_ddl = IF(
+  (SELECT COUNT(*) FROM information_schema.table_constraints
+   WHERE table_schema = DATABASE() AND table_name = 'pm_project'
+     AND constraint_name = 'chk_pm_project_source' AND constraint_type = 'CHECK') > 0,
+  'ALTER TABLE pm_project DROP CHECK chk_pm_project_source',
+  'SELECT 1'
+);
+PREPARE pm_hist_source_check_stmt FROM @pm_hist_source_check_ddl;
+EXECUTE pm_hist_source_check_stmt;
+DEALLOCATE PREPARE pm_hist_source_check_stmt;
 
 ALTER TABLE pm_project
   ADD COLUMN historical_mode VARCHAR(16) NOT NULL DEFAULT '' AFTER scope_version,

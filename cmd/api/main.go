@@ -325,6 +325,7 @@ func main() {
 		Capabilities: map[string]any{
 			"native_project":       map[string]any{"enabled": cfg.ProjectNativeEnabled, "state": readinessCapabilityState(cfg.ProjectNativeEnabled)},
 			"historical_import":    map[string]any{"enabled": cfg.ProjectHistoricalImportEnabled, "state": readinessCapabilityState(cfg.ProjectHistoricalImportEnabled)},
+			"historical_expense":   map[string]any{"enabled": cfg.ProjectHistoricalExpenseEnabled, "state": readinessCapabilityState(cfg.ProjectHistoricalExpenseEnabled)},
 			"contract_integration": map[string]any{"enabled": cfg.ContractIntegrationEnabled, "state": readinessCapabilityState(cfg.ContractIntegrationEnabled)},
 			"approval_validation":  map[string]any{"enabled": cfg.ContractApprovalValidationEnabled, "state": readinessCapabilityState(cfg.ContractApprovalValidationEnabled)},
 			"contract_import":      map[string]any{"enabled": cfg.ProjectContractImportEnabled, "state": readinessCapabilityState(cfg.ProjectContractImportEnabled)},

@@ -97,10 +97,9 @@ func commercialOperation(method, path string) core.Operation {
 	if method == http.MethodPost && (path == "/internal/v1/reimbursement/project-references/search" || path == "/internal/v1/reimbursement/project-references/batch-validate") {
 		return core.READ_HISTORY
 	}
-	// 历史项目导入预检只读不写库，与其它导入的 template 同级；确认落库仍按 MUTATE_BUSINESS。
-	if method == http.MethodPost && path == "/api/v1/history-import/preview" {
-		return core.READ_HISTORY
-	}
+	// 历史项目导入预检不是严格只读：租户类别目录为空时 ListDetectionCategories 会惰性写入
+	// 默认检测类别。按其它导入 preview 的保守口径归 MUTATE_BUSINESS，避免许可到期后
+	// 仍经预检触发写入。
 	if method == http.MethodGet && commercialHistoryRoutes[path] {
 		return core.READ_HISTORY
 	}

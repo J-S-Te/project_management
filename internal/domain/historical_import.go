@@ -191,6 +191,16 @@ func ValidateHistoricalProjectInput(input HistoricalProjectInput, categoryEnable
 	if customerID != "" && !isDecimalDigits(customerID) {
 		fail("客户主键必须是合同/CRM 的数字主键；纯名称无法关联客户历史")
 	}
+	if len(customerID) > 64 {
+		fail("客户主键不超过 64 个字符")
+	}
+	if declared := strings.TrimSpace(input.DeclaredStatus); declared != "" {
+		if len([]rune(declared)) > 32 {
+			fail("声明的项目状态不超过 32 个字符")
+		} else if _, ok := historicalProjectStatuses[declared]; !ok {
+			fail("声明的项目状态不合法：%s", declared)
+		}
+	}
 	managerID := strings.TrimSpace(input.ManagerIdentityID)
 	if managerID != "" && !historicalIdentityPattern.MatchString(managerID) {
 		fail("项目经理标识含非法字符")
@@ -333,6 +343,26 @@ func validateHistoricalServiceItem(raw HistoricalServiceItemInput, mode string, 
 	if site == "" {
 		fail("实施场所必填")
 	}
+	// 长度必须与持久列对齐：否则预检 READY 的 CSV 在提交时才因 MySQL 1406/截断失败。
+	for _, field := range []struct {
+		value string
+		max   int
+		label string
+	}{
+		{site, 255, "实施场所"},
+		{strings.TrimSpace(raw.SiteCode), 64, "场所编码"},
+		{strings.TrimSpace(raw.Batch), 64, "批次"},
+		{strings.TrimSpace(raw.System), 128, "系统"},
+		{strings.TrimSpace(raw.SystemLevel), 64, "系统等级"},
+		{strings.TrimSpace(raw.SystemStandard), 128, "体系标准"},
+		{category, 255, "检测类别"},
+		{strings.TrimSpace(raw.PlannedStart), 32, "计划开始"},
+		{strings.TrimSpace(raw.PlannedEnd), 32, "计划结束"},
+	} {
+		if len([]rune(field.value)) > field.max {
+			fail("%s 不超过 %d 个字符", field.label, field.max)
+		}
+	}
 	modeValue := strings.ToUpper(firstNonEmptyDomain(strings.TrimSpace(raw.TestMode), "STANDARD"))
 	if modeValue != "STANDARD" && modeValue != "PENETRATION" {
 		fail("检测方法只能是 STANDARD 或 PENETRATION")
@@ -354,8 +384,14 @@ func validateHistoricalServiceItem(raw HistoricalServiceItemInput, mode string, 
 		fail("单个服务项最多 %d 名工程师", MaxHistoricalEngineersPerItem)
 	}
 	for _, id := range append([]string{raw.TeamLeadID, raw.ProjectManagerID}, raw.EngineerIDs...) {
-		if trimmed := strings.TrimSpace(id); trimmed != "" && !historicalIdentityPattern.MatchString(trimmed) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" && !historicalIdentityPattern.MatchString(trimmed) {
 			fail("人员标识「%s」含非法字符", trimmed)
+		}
+		// pm_service_item 的人员列是 VARCHAR(64)，领域模式允许 128 个字符，
+		// 这里必须按列宽收口，避免预检通过而提交 500。
+		if len(trimmed) > 64 {
+			fail("人员标识「%s」超过 64 个字符", trimmed)
 		}
 	}
 	if plannedStart != "" || plannedEnd != "" {
@@ -462,4 +498,11 @@ func yesNoDomain(ok bool) string {
 		return "是"
 	}
 	return "否"
+}
+
+// ValidHistoricalSourceID 判断外部历史项目编号是否满足字符集与长度约束。
+// 参数：value 为外部编号。
+// 返回值：与导入校验共用同一正则判定。
+func ValidHistoricalSourceID(value string) bool {
+	return historicalSourceIDPattern.MatchString(value)
 }

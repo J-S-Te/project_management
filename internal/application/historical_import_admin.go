@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/j-s-te/project-management/internal/domain"
@@ -29,9 +30,12 @@ type HistoricalImportRevertResult struct {
 
 // historicalImportAdminRepository 提供历史导入的撤销与更正写入。
 type historicalImportAdminRepository interface {
-	RevertHistoricalImportBatch(context.Context, string, string, string) (HistoricalImportRevertResult, error)
-	ReviseHistoricalProject(context.Context, string, string, HistoricalProjectRevisionInput, string) (domain.Project, error)
+	RevertHistoricalImportBatch(context.Context, string, string, string, platform.ScopeFilter) (HistoricalImportRevertResult, error)
+	ReviseHistoricalProject(context.Context, string, string, HistoricalProjectRevisionInput, string, platform.ScopeFilter) (domain.Project, error)
 }
+
+// historicalBatchIDPattern 限定批次号字符集（批次号为 ULID），避免控制字符进入审计路由。
+var historicalBatchIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 // RevertHistoricalImportBatch 撤销一次历史导入批次。
 // 参数：ctx 为请求，p 为真实主体，batchID 为批次号。
@@ -40,18 +44,22 @@ func (s *Service) RevertHistoricalImportBatch(ctx context.Context, p platform.Pr
 	if !s.HistoricalImportEnabled {
 		return HistoricalImportRevertResult{}, PreconditionError("历史项目导入未启用")
 	}
-	if !p.Has(HistoricalImportPermission) {
+	if !p.Has(HistoricalImportPermission) || !mayCreateProject(p) {
 		return HistoricalImportRevertResult{}, ErrForbidden
 	}
+	filter, err := authorizeProjectScope(p, HistoricalImportPermission)
+	if err != nil {
+		return HistoricalImportRevertResult{}, err
+	}
 	trimmed := strings.TrimSpace(batchID)
-	if trimmed == "" || len(trimmed) > 32 {
+	if !historicalBatchIDPattern.MatchString(trimmed) {
 		return HistoricalImportRevertResult{}, ValidationError("批次号不合法")
 	}
 	repo, ok := s.Repo.(historicalImportAdminRepository)
 	if !ok {
 		return HistoricalImportRevertResult{}, fmt.Errorf("historical import admin repository unavailable")
 	}
-	return repo.RevertHistoricalImportBatch(ctx, p.TenantID, trimmed, p.IdentityID)
+	return repo.RevertHistoricalImportBatch(ctx, p.TenantID, trimmed, p.IdentityID, filter)
 }
 
 // ReviseHistoricalProject 更正一个历史项目的描述性字段。
@@ -61,11 +69,15 @@ func (s *Service) ReviseHistoricalProject(ctx context.Context, p platform.Princi
 	if !s.HistoricalImportEnabled {
 		return domain.Project{}, PreconditionError("历史项目导入未启用")
 	}
-	if !p.Has(HistoricalImportPermission) {
+	if !p.Has(HistoricalImportPermission) || !mayCreateProject(p) {
 		return domain.Project{}, ErrForbidden
 	}
+	filter, err := authorizeProjectScope(p, HistoricalImportPermission)
+	if err != nil {
+		return domain.Project{}, err
+	}
 	trimmed := strings.TrimSpace(sourceID)
-	if trimmed == "" || len(trimmed) > 64 {
+	if !domain.ValidHistoricalSourceID(trimmed) {
 		return domain.Project{}, ValidationError("历史项目编号不合法")
 	}
 	if input.ExpectedVersion == 0 {
@@ -100,5 +112,5 @@ func (s *Service) ReviseHistoricalProject(ctx context.Context, p platform.Princi
 		Due: strings.TrimSpace(input.Due), Team: strings.TrimSpace(input.Team),
 		Category: strings.TrimSpace(input.Category), ExpectedVersion: input.ExpectedVersion,
 	}
-	return repo.ReviseHistoricalProject(ctx, p.TenantID, trimmed, normalized, p.IdentityID)
+	return repo.ReviseHistoricalProject(ctx, p.TenantID, trimmed, normalized, p.IdentityID, filter)
 }

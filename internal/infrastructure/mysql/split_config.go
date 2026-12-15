@@ -206,7 +206,7 @@ func (r *Repository) countServiceItemsByCategory(ctx context.Context, tenant str
 		Total    int
 	}
 	var rows []row
-	if err := r.db.WithContext(ctx).Table("pm_service_item").
+	if err := applyHistoricalStatisticsExclusionToServiceItems(r.db.WithContext(ctx).Table("pm_service_item")).
 		Select("LOWER(TRIM(category)) AS category, COUNT(*) AS total").
 		Where("tenant_id = ?", tenant).Group("LOWER(TRIM(category))").Scan(&rows).Error; err != nil {
 		return nil, err

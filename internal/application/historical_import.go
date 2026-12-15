@@ -2,8 +2,10 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -72,6 +74,11 @@ type historicalCapabilityReader interface {
 	ListCapabilities(context.Context, string, string) ([]domain.Capability, error)
 }
 
+// historicalImportOperationReader 读取幂等台账，用于在"已导入"校验前判定重放/冲突。
+type historicalImportOperationReader interface {
+	ReadImportOperation(context.Context, string, string) (ImportOperation, bool, error)
+}
+
 // historicalImportStore 在一个事务内写入整批历史项目并登记幂等台账。
 type historicalImportStore interface {
 	RunHistoricalImport(context.Context, ImportOperation, HistoricalImportBatch, []domain.HistoricalProjectPlan) (ImportConfirmationResult, error)
@@ -92,6 +99,32 @@ func (s *Service) ImportHistoricalImport(ctx context.Context, p platform.Princip
 	if !s.HistoricalImportEnabled {
 		return ImportConfirmationResult{}, PreconditionError("历史项目导入未启用")
 	}
+	key, err := NormalizeImportIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return ImportConfirmationResult{}, err
+	}
+	requestHash := ImportRequestHash(ImportOperationHistoricalProject, contentSHA256, "", nil)
+	// 幂等先于"已导入"校验：否则成功导入后的同键重试会在到达回放前被行级
+	// "该历史项目已导入" 422 拒绝，回放语义失效；同时这里必须比对操作类型与
+	// 请求摘要，不同内容/类型的同键请求返回冲突，绝不能回放他人结果。
+	if reader, ok := s.Repo.(historicalImportOperationReader); ok {
+		existing, found, readErr := reader.ReadImportOperation(ctx, p.TenantID, key)
+		if readErr != nil {
+			return ImportConfirmationResult{}, readErr
+		}
+		if found {
+			if existing.OperationType != ImportOperationHistoricalProject || existing.RequestHash != requestHash {
+				return ImportConfirmationResult{}, IdempotencyConflictError("该 Idempotency-Key 已用于另一份导入内容，请重新预检后再确认")
+			}
+			var replayed ImportConfirmationResult
+			if strings.TrimSpace(existing.ResponseJSON) != "" {
+				if unmarshalErr := json.Unmarshal([]byte(existing.ResponseJSON), &replayed); unmarshalErr != nil {
+					return ImportConfirmationResult{}, fmt.Errorf("historical import replay response unavailable: %w", unmarshalErr)
+				}
+			}
+			return replayed, nil
+		}
+	}
 	plans, preview, err := s.validateHistoricalImport(ctx, p, inputs)
 	if err != nil {
 		return ImportConfirmationResult{}, err
@@ -106,10 +139,6 @@ func (s *Service) ImportHistoricalImport(ctx context.Context, p platform.Princip
 		}
 		return ImportConfirmationResult{}, ValidationError(strings.Join(reasons, " / "))
 	}
-	key, err := NormalizeImportIdempotencyKey(idempotencyKey)
-	if err != nil {
-		return ImportConfirmationResult{}, err
-	}
 	store, ok := s.Repo.(historicalImportStore)
 	if !ok {
 		return ImportConfirmationResult{}, fmt.Errorf("historical import store unavailable")
@@ -119,10 +148,10 @@ func (s *Service) ImportHistoricalImport(ctx context.Context, p platform.Princip
 		TenantID:       p.TenantID,
 		IdempotencyKey: key,
 		OperationType:  ImportOperationHistoricalProject,
-		RequestHash:    ImportRequestHash(ImportOperationHistoricalProject, contentSHA256, "", nil),
+		RequestHash:    requestHash,
 		CreatedAt:      time.Now().UTC(),
 	}
-	plans, err = s.assignHistoricalProjectIdentity(plans)
+	plans, err = s.assignHistoricalProjectIdentity(plans, p.TenantID, firstNonEmpty(p.IdentityID, p.UserID))
 	if err != nil {
 		return ImportConfirmationResult{}, err
 	}
@@ -169,11 +198,13 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		return nil, preview, err
 	}
 	enabled := make(map[string]struct{}, len(catalog))
+	categories := make(map[string]domain.DetectionCategory, len(catalog))
 	for _, entry := range catalog {
 		if !entry.Enabled {
 			continue
 		}
 		enabled[strings.TrimSpace(entry.Category)] = struct{}{}
+		categories[strings.TrimSpace(entry.Category)] = entry
 	}
 	categoryEnabled := func(category string) bool {
 		_, ok := enabled[strings.TrimSpace(category)]
@@ -209,6 +240,10 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 	}
 
 	today := businessclock.CalendarDay(time.Now())
+	// 冻结状态按人员全局去重缓存：同一人员出现在多个项目/服务项时只查一次，
+	// 避免 3000 服务项 × N 人的 N+1 查询放大；只对当前无错行执行。
+	freezeChecked := make(map[string]bool)
+	freezeBlocked := make(map[string]bool)
 	plans := make([]domain.HistoricalProjectPlan, 0, len(inputs))
 	for index, input := range inputs {
 		rowNo := index + 1
@@ -219,11 +254,15 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		if _, dup := duplicate[rowNo]; dup {
 			row.Errors = append(row.Errors, "同一文件内历史项目编号重复")
 		}
-		if projectID, ok := existing[row.SourceID]; ok && row.SourceID != "" {
-			row.Errors = append(row.Errors, fmt.Sprintf("该历史项目已导入（项目 %s），如需补录请走更正流程", projectID))
+		if _, ok := existing[row.SourceID]; ok && row.SourceID != "" {
+			// 不回显内部项目 ID：受限范围主体不应通过预览枚举同租户其他项目的存在与编号。
+			row.Errors = append(row.Errors, "该历史项目编号已存在，如需补录请走更正流程")
 		}
-		if !filter.AllowAll && len(filter.OrganizationIDs) > 0 {
-			if org := strings.TrimSpace(input.OwnerOrgID); org != "" && !containsString(filter.OrganizationIDs, org) {
+		if !filter.AllowAll {
+			// 与原生建项同口径：非全范围主体必须给出属于自身组织范围的负责组织；
+			// 仅按 OrganizationIDs 判定，避免 SELF/PROJECT-only 范围被整体跳过。
+			org := strings.TrimSpace(input.OwnerOrgID)
+			if org == "" || !containsString(filter.OrganizationIDs, org) {
 				row.Errors = append(row.Errors, "所属组织不在当前账号的数据范围内")
 			}
 		}
@@ -245,19 +284,30 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 			}
 		}
 		if strings.EqualFold(row.Mode, domain.HistoricalModeTakeover) {
+			// 接管项目可继续推进：检测方法/体系标准/必检能力码必须与检测类别基线一致，
+			// 否则 CSV 可清空必检码或绕过必做渗透测试，使不合格工程师被指派。
+			row.Errors = append(row.Errors, historicalTakeoverBaselineProblems(plan, categories)...)
 			personnel := historicalPersonnelIDs(input.Items)
 			for _, id := range personnel {
 				if _, ok := capabilityIDs[id]; !ok {
 					row.Errors = append(row.Errors, fmt.Sprintf("人员 %s 没有有效的能力档案，接管后无法通过能力校验", id))
 				}
 			}
-			for _, id := range personnel {
-				if freezeErr := s.ensurePersonnelNotFrozen(ctx, p.TenantID, id); freezeErr != nil {
-					if !errors.Is(freezeErr, ErrManagerFrozenByHandover) {
-						return nil, preview, freezeErr
+			if len(row.Errors) == 0 {
+				for _, id := range personnel {
+					if !freezeChecked[id] {
+						freezeChecked[id] = true
+						if freezeErr := s.ensurePersonnelNotFrozen(ctx, p.TenantID, id); freezeErr != nil {
+							if !errors.Is(freezeErr, ErrManagerFrozenByHandover) {
+								return nil, preview, freezeErr
+							}
+							freezeBlocked[id] = true
+						}
 					}
-					row.Errors = append(row.Errors, fmt.Sprintf("人员 %s 处于交接冻结中，不能承接历史项目", id))
-					break
+					if freezeBlocked[id] {
+						row.Errors = append(row.Errors, fmt.Sprintf("人员 %s 处于交接冻结中，不能承接历史项目", id))
+						break
+					}
 				}
 			}
 		}
@@ -278,13 +328,17 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 	return plans, preview, nil
 }
 
-// assignHistoricalProjectIdentity 为通过校验的计划分配系统编号与时间戳。
-// 参数：plans 为已通过校验的计划。
-// 返回值：补齐编号的计划；分配失败返回错误。
-func (s *Service) assignHistoricalProjectIdentity(plans []domain.HistoricalProjectPlan) ([]domain.HistoricalProjectPlan, error) {
+// assignHistoricalProjectIdentity 为通过校验的计划分配系统编号、租户归属与时间戳。
+// 参数：plans 为已通过校验的计划，tenantID 为调用主体租户，ownerIdentityID 为归属身份。
+// 返回值：补齐编号与归属的计划；分配失败返回错误。
+// 注意：租户归属必须在这里显式写入——领域校验只产出业务字段，不含租户上下文；
+// 漏设会让整批项目/服务项/事件/审计落到空租户（跨租户 source_id 命名空间共享）。
+func (s *Service) assignHistoricalProjectIdentity(plans []domain.HistoricalProjectPlan, tenantID, ownerIdentityID string) ([]domain.HistoricalProjectPlan, error) {
 	now := time.Now().UTC()
 	for index := range plans {
 		project := &plans[index].Project
+		project.TenantID = tenantID
+		project.OwnerIdentityID = ownerIdentityID
 		project.ID = projectID(now)
 		project.CreatedAt, project.UpdatedAt = now, now
 		for itemIndex := range plans[index].Items {
@@ -338,8 +392,8 @@ type HistoricalImportBatchDetail struct {
 
 // historicalImportBatchReader 读取导入批次台账。
 type historicalImportBatchReader interface {
-	ListHistoricalImportBatches(context.Context, string, int, int) ([]HistoricalImportBatchSummary, int64, error)
-	GetHistoricalImportBatch(context.Context, string, string) (HistoricalImportBatchDetail, error)
+	ListHistoricalImportBatches(context.Context, string, int, int, platform.ScopeFilter) ([]HistoricalImportBatchSummary, int64, error)
+	GetHistoricalImportBatch(context.Context, string, string, platform.ScopeFilter) (HistoricalImportBatchDetail, error)
 }
 
 // HistoricalImportBatchPage 是历史导入批次的确定性分页结果。
@@ -354,8 +408,12 @@ type HistoricalImportBatchPage struct {
 // 参数：ctx 为请求，p 为主体，page 为页码（从 1 开始），pageSize 为每页条数。
 // 返回值：批次摘要分页；越权或依赖不可用时返回错误。
 func (s *Service) ListHistoricalImportBatches(ctx context.Context, p platform.Principal, page, pageSize int) (HistoricalImportBatchPage, error) {
-	if !p.Has(HistoricalImportPermission) {
+	if !p.Has(HistoricalImportPermission) || !mayCreateProject(p) {
 		return HistoricalImportBatchPage{}, ErrForbidden
+	}
+	filter, err := authorizeProjectScope(p, HistoricalImportPermission)
+	if err != nil {
+		return HistoricalImportBatchPage{}, err
 	}
 	reader, ok := s.Repo.(historicalImportBatchReader)
 	if !ok {
@@ -367,7 +425,7 @@ func (s *Service) ListHistoricalImportBatches(ctx context.Context, p platform.Pr
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	items, total, err := reader.ListHistoricalImportBatches(ctx, p.TenantID, pageSize, (page-1)*pageSize)
+	items, total, err := reader.ListHistoricalImportBatches(ctx, p.TenantID, pageSize, (page-1)*pageSize, filter)
 	if err != nil {
 		return HistoricalImportBatchPage{}, err
 	}
@@ -378,8 +436,12 @@ func (s *Service) ListHistoricalImportBatches(ctx context.Context, p platform.Pr
 // 参数：ctx 为请求，p 为主体，batchID 为批次号。
 // 返回值：批次详情；越权、参数非法或不存在时返回错误。
 func (s *Service) GetHistoricalImportBatch(ctx context.Context, p platform.Principal, batchID string) (HistoricalImportBatchDetail, error) {
-	if !p.Has(HistoricalImportPermission) {
+	if !p.Has(HistoricalImportPermission) || !mayCreateProject(p) {
 		return HistoricalImportBatchDetail{}, ErrForbidden
+	}
+	filter, err := authorizeProjectScope(p, HistoricalImportPermission)
+	if err != nil {
+		return HistoricalImportBatchDetail{}, err
 	}
 	if strings.TrimSpace(batchID) == "" || len(batchID) > 32 {
 		return HistoricalImportBatchDetail{}, ValidationError("批次号不合法")
@@ -388,7 +450,7 @@ func (s *Service) GetHistoricalImportBatch(ctx context.Context, p platform.Princ
 	if !ok {
 		return HistoricalImportBatchDetail{}, fmt.Errorf("historical import batch reader unavailable")
 	}
-	return reader.GetHistoricalImportBatch(ctx, p.TenantID, strings.TrimSpace(batchID))
+	return reader.GetHistoricalImportBatch(ctx, p.TenantID, strings.TrimSpace(batchID), filter)
 }
 
 // historicalPersonnelCapabilities 载入接管类历史项目所需的人员能力档案编号集合。
@@ -453,4 +515,53 @@ func historicalPersonnelIDs(items []domain.HistoricalServiceItemInput) []string 
 		}
 	}
 	return out
+}
+
+// historicalTakeoverBaselineProblems 校验接管项目的检测类别基线。
+// 参数：plan 为通过领域校验的计划，categories 为租户启用类别（按类别名索引）。
+// 返回值：与类别基线不一致的问题；仅用于可继续推进的 TAKEOVER 档位。
+func historicalTakeoverBaselineProblems(plan domain.HistoricalProjectPlan, categories map[string]domain.DetectionCategory) []string {
+	out := make([]string, 0)
+	for _, item := range plan.Items {
+		entry, ok := categories[strings.TrimSpace(item.Category)]
+		if !ok {
+			continue
+		}
+		if !sameHistoricalCodeSet(domain.SplitCapabilityCodes(entry.RequiredCodes), item.RequiredCodes) {
+			out = append(out, fmt.Sprintf("服务项 %s 的必检能力码必须与检测类别「%s」的默认要求一致", item.SourceServiceID, entry.Category))
+		}
+		if strings.TrimSpace(item.SystemStandard) != strings.TrimSpace(entry.SystemStandard) {
+			out = append(out, fmt.Sprintf("服务项 %s 的体系标准必须与检测类别「%s」的默认要求一致", item.SourceServiceID, entry.Category))
+		}
+		if entry.SpecialMethod == domain.SpecialMethodRequired && strings.ToUpper(strings.TrimSpace(item.TestMode)) != "PENETRATION" {
+			out = append(out, fmt.Sprintf("检测类别「%s」要求特殊方法，服务项 %s 的检测方法必须为 PENETRATION", entry.Category, item.SourceServiceID))
+		}
+	}
+	return out
+}
+
+// sameHistoricalCodeSet 判断两组能力码在大小写与顺序归一后是否相同。
+// 参数：want 为类别基线，got 为导入值。
+// 返回值：集合相同返回 true。
+func sameHistoricalCodeSet(want, got []string) bool {
+	normalize := func(codes []string) []string {
+		out := make([]string, 0, len(codes))
+		for _, code := range codes {
+			if trimmed := strings.ToUpper(strings.TrimSpace(code)); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	want, got = normalize(want), normalize(got)
+	if len(want) != len(got) {
+		return false
+	}
+	for index := range want {
+		if want[index] != got[index] {
+			return false
+		}
+	}
+	return true
 }
