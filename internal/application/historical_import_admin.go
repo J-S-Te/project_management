@@ -44,6 +44,9 @@ func (s *Service) RevertHistoricalImportBatch(ctx context.Context, p platform.Pr
 	if !s.HistoricalImportEnabled {
 		return HistoricalImportRevertResult{}, PreconditionError("历史项目导入未启用")
 	}
+	if !s.HistoricalImportRuntimeEnabled(ctx, p.TenantID) {
+		return HistoricalImportRevertResult{}, PreconditionError("历史项目导入未开启，请超级管理员在项目管理页开启")
+	}
 	if !p.Has(HistoricalImportPermission) || !mayCreateProject(p) {
 		return HistoricalImportRevertResult{}, ErrForbidden
 	}
@@ -68,6 +71,9 @@ func (s *Service) RevertHistoricalImportBatch(ctx context.Context, p platform.Pr
 func (s *Service) ReviseHistoricalProject(ctx context.Context, p platform.Principal, sourceID string, input HistoricalProjectRevisionInput) (domain.Project, error) {
 	if !s.HistoricalImportEnabled {
 		return domain.Project{}, PreconditionError("历史项目导入未启用")
+	}
+	if !s.HistoricalImportRuntimeEnabled(ctx, p.TenantID) {
+		return domain.Project{}, PreconditionError("历史项目导入未开启，请超级管理员在项目管理页开启")
 	}
 	if !p.Has(HistoricalImportPermission) || !mayCreateProject(p) {
 		return domain.Project{}, ErrForbidden

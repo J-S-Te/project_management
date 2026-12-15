@@ -455,8 +455,8 @@ func TestEmbeddedMigrationVersionsRemainUniqueAndContiguous(t *testing.T) {
 		}
 		expected++
 	}
-	if expected != 53 {
-		t.Fatalf("migration count=%d want=52", expected-1)
+	if expected != 54 {
+		t.Fatalf("migration count=%d want=53", expected-1)
 	}
 }
 

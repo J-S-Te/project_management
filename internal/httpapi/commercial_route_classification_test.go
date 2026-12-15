@@ -104,6 +104,7 @@ var registeredGETOperations = map[string]core.Operation{
 	"/api/v1/detection-categories/import/template":                        core.READ_HISTORY,
 	"/api/v1/split-overrides":                                             core.READ_HISTORY,
 	"/api/v1/history-import/template":                                     core.READ_HISTORY,
+	"/api/v1/history-import/setting":                                      core.READ_HISTORY,
 	"/api/v1/history-import/batches":                                      core.READ_HISTORY,
 	"/api/v1/history-import/batches/:id":                                  core.READ_HISTORY,
 }
