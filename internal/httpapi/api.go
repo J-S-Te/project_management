@@ -628,6 +628,14 @@ func (h *Handler) auditWrites() gin.HandlerFunc {
 		// handler panic 展平时先恢复真实 writer，外层 gin.Recovery 才能把 500 写出去；
 		// 缓冲中的半成品响应被直接丢弃，不会被当成成功提交。
 		defer func() { c.Writer = origWriter }()
+		// 审计上下文必须在业务 handler 之前注入：事务内写审计（如历史导入）读的是
+		// c.Request.Context() 里的 auditctx.Meta；此前在 c.Next() 之后才注入，导致
+		// 这些审计缺少 actor/request_id/IP。
+		p := principal(c)
+		clientIP, ipSource := requestClientIP(c.Request), requestIPSource(c.Request)
+		c.Request = c.Request.WithContext(auditctx.WithMeta(c.Request.Context(), auditctx.Meta{
+			ClientIP: clientIP, IPSource: ipSource, RequestID: requestID, ActorID: p.UserID,
+		}))
 		c.Next()
 		status := c.Writer.Status()
 		if status == 0 {
@@ -644,12 +652,7 @@ func (h *Handler) auditWrites() gin.HandlerFunc {
 				"response_bytes", buffered.Size(),
 			)
 		}
-		p := principal(c)
-		// AUD-IP-2026：交付事件在业务事务内写审计时读同一份来源信息。
-		clientIP, ipSource := requestClientIP(c.Request), requestIPSource(c.Request)
-		c.Request = c.Request.WithContext(auditctx.WithMeta(c.Request.Context(), auditctx.Meta{
-			ClientIP: clientIP, IPSource: ipSource, RequestID: requestID, ActorID: p.UserID,
-		}))
+		// AUD-IP-2026：交付事件在业务事务内写审计时读同一份来源信息（已在上方注入）。
 		event := platform.AuditEvent{ActorID: p.UserID, ActorName: p.DisplayName, Action: "PROJECT_MANAGEMENT:" + c.Request.Method + ":" + strings.ReplaceAll(strings.Trim(c.Request.URL.Path, "/"), "/", "."), ResourceType: auditResource(c.Request.URL.Path), ResourceID: c.Param("id"), RequestID: requestID, Result: auditResult(status), RiskLevel: auditRiskLevel(c.Request.Method, c.Request.URL.Path, status), ReasonCode: strconv.Itoa(status), ClientIP: clientIP, IPSource: ipSource}
 		if err := h.audit.Report(c.Request.Context(), event); err != nil {
 			logger.ErrorContext(c.Request.Context(), "report platform audit failed",
