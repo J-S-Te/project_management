@@ -107,6 +107,7 @@ var registeredGETOperations = map[string]core.Operation{
 	"/api/v1/history-import/setting":                                      core.READ_HISTORY,
 	"/api/v1/history-import/batches":                                      core.READ_HISTORY,
 	"/api/v1/history-import/batches/:id":                                  core.READ_HISTORY,
+	"/api/v1/history-import/projects/:sourceID/record":                    core.READ_HISTORY,
 }
 
 // classificationOIDCFlow 让 /auth/* 也进入路由表；未实现 OIDCFlow 的装配不会注册这些路由，

@@ -283,6 +283,8 @@ func NewRouter(service *application.Service, identity Identity, audit platform.A
 	api.GET("/history-import/batches/:id", require("project.history.import"), h.getHistoricalImportBatch)
 	api.POST("/history-import/batches/:id/revert", require("project.history.import"), h.revertHistoricalImportBatch)
 	api.POST("/history-import/projects/:sourceID/revision", require("project.history.import"), h.reviseHistoricalProject)
+	api.GET("/history-import/projects/:sourceID/record", require("project.history.import"), h.getHistoricalImportRecord)
+	api.POST("/history-import/report-files", require("project.history.import"), h.uploadHistoricalReportFile)
 	api.POST("/native-projects", require("project.create"), h.createNativeProject)
 	api.GET("/projects/:id/expense-participants", require("project.expense_participant.manage"), h.expenseParticipants)
 	api.PUT("/projects/:id/expense-participants", require("project.expense_participant.manage"), h.expenseManageParticipant)
