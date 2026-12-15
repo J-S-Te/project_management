@@ -133,6 +133,10 @@ type Service struct {
 	// freeze 是人员交接冻结检查器；未接线时保持既有行为。
 	freeze FreezeChecker
 	Repo   Repository
+	// OrganizationDirectory 是基础平台组织目录（只读）；未配置时为 nil，
+	// 历史导入预览会跳过"负责组织是否已撤销"的提示，不阻断导入。
+	OrganizationDirectory platform.OrganizationDirectory
+
 	// Personnel 是基础平台负责人目录；未开通该集成时为 nil，读取人员会返回
 	// ErrPersonnelUnavailable，不影响其余项目功能。
 	Personnel platform.OwnerDirectory

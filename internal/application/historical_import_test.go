@@ -469,3 +469,39 @@ func TestPreviewRequiresRuntimeSwitchEnabled(t *testing.T) {
 		t.Fatalf("switch on preview: %v", err)
 	}
 }
+
+type stubOrganizationDirectory struct {
+	page platform.OrganizationDirectoryPage
+	err  error
+}
+
+func (s stubOrganizationDirectory) ListOrganizations(context.Context) (platform.OrganizationDirectoryPage, error) {
+	return s.page, s.err
+}
+
+func TestPreviewHistoricalImportWarnsDisabledOwnerOrg(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true,
+		OrganizationDirectory: stubOrganizationDirectory{page: platform.OrganizationDirectoryPage{Items: []platform.OrganizationDirectoryItem{{OrganizationID: "org-1", Name: "某组织", Status: "DISABLED"}}}}}
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalImportInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if preview.Invalid != 0 {
+		t.Fatalf("warning must not block preview: %+v", preview)
+	}
+	if !strings.Contains(strings.Join(preview.Rows[0].Warnings, "；"), "已停用或撤销") {
+		t.Fatalf("warnings = %v", preview.Rows[0].Warnings)
+	}
+}
+
+func TestPreviewHistoricalImportWarnsMissingOwnerOrg(t *testing.T) {
+	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true,
+		OrganizationDirectory: stubOrganizationDirectory{page: platform.OrganizationDirectoryPage{Items: []platform.OrganizationDirectoryItem{{OrganizationID: "org-other", Status: "ACTIVE"}}}}}
+	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalImportInput()})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(strings.Join(preview.Rows[0].Warnings, "；"), "不在组织目录中") {
+		t.Fatalf("warnings = %v", preview.Rows[0].Warnings)
+	}
+}

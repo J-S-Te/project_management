@@ -189,7 +189,8 @@ func ValidateHistoricalProjectInput(input HistoricalProjectInput, categoryEnable
 	}
 	customerID := strings.TrimSpace(input.CustomerID)
 	if customerID != "" && !isDecimalDigits(customerID) {
-		fail("客户主键必须是合同/CRM 的数字主键；纯名称无法关联客户历史")
+		// 方案口径：非数字客户主键允许导入但给警告——只是无法关联 CRM 客户历史。
+		plan.Warnings = append(plan.Warnings, "客户主键不是合同/CRM 的数字主键，无法关联 CRM 客户历史（仅按名称展示）")
 	}
 	if len(customerID) > 64 {
 		fail("客户主键不超过 64 个字符")
