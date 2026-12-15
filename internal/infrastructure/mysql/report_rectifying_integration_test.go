@@ -145,7 +145,7 @@ func (f rectifyingFixture) snapshotProjectStage(t *testing.T, want string) {
 	if err != nil {
 		t.Fatalf("读取项目快照流: %v", err)
 	}
-	if sink.header.SchemaVersion != 1 || summary.SchemaVersion != 1 {
+	if sink.header.SchemaVersion != 2 || summary.SchemaVersion != 2 {
 		t.Fatalf("快照版本 header=%d end=%d，期望 1/1", sink.header.SchemaVersion, summary.SchemaVersion)
 	}
 	if len(sink.rows) != 1 || sink.rows[0].ID != f.projectID {

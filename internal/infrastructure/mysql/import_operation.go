@@ -113,3 +113,10 @@ func importOperationFromRecord(record importOperationRecord) application.ImportO
 		CreatedAt:      record.CreatedAt,
 	}
 }
+
+// ReadImportOperation 读取导入幂等台账，供应用层在"已导入"校验之前判定重放或冲突。
+// 参数：ctx 为请求，tenantID 为租户，idempotencyKey 为幂等键。
+// 返回值：已登记的操作、是否存在及读取错误。
+func (r *Repository) ReadImportOperation(ctx context.Context, tenantID, idempotencyKey string) (application.ImportOperation, bool, error) {
+	return r.findImportOperation(ctx, tenantID, idempotencyKey)
+}

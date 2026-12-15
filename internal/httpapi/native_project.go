@@ -11,7 +11,7 @@ import (
 // 参数：c 为持有 project.read 或 project.create 的已鉴权模式读取请求。
 // 返回值：无；只输出显式模式标记，不授予任何建项或范围审批写权限。
 func (h *Handler) projectCreationCapabilities(c *gin.Context) {
-	writeData(c, http.StatusOK, gin.H{"native_enabled": h.service.NativeEnabled})
+	writeData(c, http.StatusOK, gin.H{"native_enabled": h.service.NativeEnabled, "historical_import_enabled": h.service.HistoricalImportEnabled})
 }
 
 // createNativeProject 接收本地委托范围并复用真实用户授权及组织边界。

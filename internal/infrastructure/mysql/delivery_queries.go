@@ -30,7 +30,7 @@ func (r *Repository) ListSlaOverdue(ctx context.Context, filter platform.ScopeFi
 	// report_status / report_updated_at 是报告阶段 SLA 的匹配值与计时基准：
 	// 报告阶段的停留时长必须用 report_updated_at（每次报告推进都会刷新），
 	// status_changed_at 只反映现场状态的进入时间。
-	query := applyServiceItemScope(r.db.WithContext(ctx).Model(&serviceItemRecord{}), r.db.WithContext(ctx), filter).
+	query := applyHistoricalStatisticsExclusionToServiceItems(applyServiceItemScope(r.db.WithContext(ctx).Model(&serviceItemRecord{}), r.db.WithContext(ctx), filter)).
 		Select("id, project_id, (SELECT p.name FROM pm_project p WHERE p.id = project_id LIMIT 1) AS project_name, site, category, status, report_status, planned_end, status_changed_at, report_updated_at, COALESCE(TIMESTAMPDIFF(HOUR, planned_end, UTC_TIMESTAMP()), 0) AS overdue_hours").
 		// 候选集必须同时覆盖两类口径：①计划完成时间已过（固定口径）②按规则的状态停留超时/临近。
 		// 后者恰恰包含「计划时间未到但已临近超时」的项，因此不能在此按 planned_end 过滤，

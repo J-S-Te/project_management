@@ -122,6 +122,12 @@ type AvailableApprovedContractFilter interface {
 
 type Service struct {
 	NativeEnabled bool
+	// HistoricalImportEnabled 显式启用历史项目导入。该能力会批量写入已完结/进行中项目，
+	// 影响面远大于常规建项，因此默认关闭，由部署显式打开。
+	HistoricalImportEnabled bool
+	// HistoricalExpenseEnabled 允许历史导入项目作为报销对象。默认关闭：
+	// 历史项目多为已结算的存量记录，再次进入报销链会造成重复成本。
+	HistoricalExpenseEnabled bool
 	// CheckBusinessLicense 在异步业务副作用处再次调用。
 	CheckBusinessLicense func(context.Context) error
 	// freeze 是人员交接冻结检查器；未接线时保持既有行为。

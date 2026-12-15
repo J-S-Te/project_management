@@ -151,7 +151,14 @@ func guardNativeScopeConfirmation(tx *gorm.DB, tenant, projectID string) error {
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND id=?", tenant, projectID).Take(&project).Error; err != nil {
 		return err
 	}
-	if project.SourceKind == "" || project.SourceKind == "CONTRACT" {
+	// 仅展示档位不参与任务流：确认拆解直接更新服务项并可能产生事件/通知，
+	// 必须与交付事件同口径拒绝，否则可从非事件入口绕过"仅展示"隔离。
+	if project.SourceKind == "HISTORICAL" && project.HistoricalMode == domain.HistoricalModeDisplayOnly {
+		return application.PreconditionError("仅展示的历史项目不参与任务流")
+	}
+	// 历史导入项目没有原生范围审批语义，与合同项目一样直接放行；
+	// 未知来源仍失败关闭，避免新增来源被静默当作合同处理。
+	if project.SourceKind == "" || project.SourceKind == "CONTRACT" || project.SourceKind == "HISTORICAL" {
 		return nil
 	}
 	if project.SourceKind != "NATIVE" {
@@ -180,7 +187,14 @@ func guardNativeScopeMutation(tx *gorm.DB, item serviceItemRecord) error {
 	if err != nil {
 		return err
 	}
-	if project.SourceKind == "" || project.SourceKind == "CONTRACT" {
+	// 历史导入项目没有原生范围审批语义，与合同项目一样直接放行；
+	// 未知来源仍失败关闭，避免新增来源被静默当作合同处理。
+	if project.SourceKind == "HISTORICAL" && project.HistoricalMode == domain.HistoricalModeDisplayOnly {
+		// 仅展示档位只登记事实，不参与任务流：任何交付事件都必须拒绝，
+		// 否则它会像在途项目一样被推进，并进入 SLA 与报告统计。
+		return application.PreconditionError("仅展示的历史项目不参与任务流")
+	}
+	if project.SourceKind == "" || project.SourceKind == "CONTRACT" || project.SourceKind == "HISTORICAL" {
 		return nil
 	}
 	if project.SourceKind != "NATIVE" {
@@ -235,7 +249,10 @@ func (r *Repository) ValidateNativeScopeIfApplicable(ctx context.Context, filter
 		if err := applyProjectScope(tx.Model(&projectRecord{}), filter, "pm_project").Clauses(clause.Locking{Strength: "UPDATE"}).Where("pm_project.id=?", id).Take(&project).Error; err != nil {
 			return mapNotFound(err)
 		}
-		if project.SourceKind == "" || project.SourceKind == "CONTRACT" {
+		if project.SourceKind == "HISTORICAL" && project.HistoricalMode == domain.HistoricalModeDisplayOnly {
+			return application.PreconditionError("仅展示的历史项目不参与任务流")
+		}
+		if project.SourceKind == "" || project.SourceKind == "CONTRACT" || project.SourceKind == "HISTORICAL" {
 			return nil
 		}
 		if project.SourceKind != "NATIVE" {

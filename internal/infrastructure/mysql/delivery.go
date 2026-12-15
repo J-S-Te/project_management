@@ -72,6 +72,9 @@ func (r *Repository) FindProjectByContract(ctx context.Context, filter platform.
 // 历史空 ID 回退合同展示号；普通行版本不参与。与迁移生成的 contract_identity_key 一致。
 func projectContractIdentityQuery(db *gorm.DB, filter platform.ScopeFilter, identities []string) *gorm.DB {
 	return applyProjectScope(db.Model(&projectRecord{}), filter, "pm_project").
+		// 历史导入项目没有系统内合同：它的 contract 只是展示文本，不能参与合同身份匹配，
+		// 否则可抢占真实合同号/合同 ID，阻塞合同导入或让合同事件写到历史项目上。
+		Where("source_kind <> ?", "HISTORICAL").
 		Where("(CASE WHEN contract_id <> '' THEN contract_id ELSE contract END) IN ?", identities)
 }
 

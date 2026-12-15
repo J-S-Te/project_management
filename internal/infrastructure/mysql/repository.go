@@ -811,7 +811,7 @@ func (r *Repository) Dashboard(ctx context.Context, filter platform.ScopeFilter)
 	result := domain.Dashboard{StatusCounts: map[string]int{}, ReportStageCounts: map[string]int{}}
 	// 统计口径必须与列表/详情一致：先派生唯一状态，再计数，避免仪表盘与项目列表对不上。
 	var projects []projectRecord
-	if err := applyProjectScope(r.db.WithContext(ctx).Model(&projectRecord{}), filter, "pm_project").Select("id, status, supplement_status").Find(&projects).Error; err != nil {
+	if err := applyHistoricalStatisticsExclusion(applyProjectScope(r.db.WithContext(ctx).Model(&projectRecord{}), filter, "pm_project")).Select("id, status, supplement_status").Find(&projects).Error; err != nil {
 		return result, err
 	}
 	inputs, err := r.projectStatusInputs(ctx, filter.TenantID, projectIDsOf(projects))
@@ -840,7 +840,7 @@ func (r *Repository) Dashboard(ctx context.Context, filter platform.ScopeFilter)
 		}
 	}
 	var count int64
-	if err := applyServiceItemScope(r.db.WithContext(ctx).Model(&serviceItemRecord{}), r.db.WithContext(ctx), filter).Count(&count).Error; err != nil {
+	if err := applyHistoricalStatisticsExclusionToServiceItems(applyServiceItemScope(r.db.WithContext(ctx).Model(&serviceItemRecord{}), r.db.WithContext(ctx), filter)).Count(&count).Error; err != nil {
 		return result, err
 	}
 	result.ServiceItems = int(count)
@@ -957,7 +957,7 @@ func unique(values []string) map[string]bool {
 // 参数：r 为持久化项目行。
 // 返回值：含显式来源及范围版本的项目。
 func projectFromRecord(r projectRecord) domain.Project {
-	return domain.Project{SourceKind: firstValue(r.SourceKind, "CONTRACT"), SourceID: firstValue(r.SourceID, firstValue(r.ContractID, r.Contract)), ScopeVersion: r.ScopeVersion, TenantID: r.TenantID, OwnerOrgID: r.OwnerOrgID, ID: r.ID, Name: r.Name, Customer: r.Customer, CustomerID: r.CustomerID, Contract: r.Contract, ContractID: r.ContractID, ContractVersion: r.ContractVersion, SupplementStatus: r.SupplementStatus, Services: r.Services, Category: r.Category, Team: r.Team, Manager: r.Manager, OwnerIdentityID: r.OwnerIdentityID, ManagerIdentityID: r.ManagerIdentityID, Status: r.Status, Progress: r.Progress, Due: r.Due, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Version: r.Version}
+	return domain.Project{SourceKind: firstValue(r.SourceKind, "CONTRACT"), SourceID: firstValue(r.SourceID, firstValue(r.ContractID, r.Contract)), ScopeVersion: r.ScopeVersion, HistoricalMode: r.HistoricalMode, TenantID: r.TenantID, OwnerOrgID: r.OwnerOrgID, ID: r.ID, Name: r.Name, Customer: r.Customer, CustomerID: r.CustomerID, Contract: r.Contract, ContractID: r.ContractID, ContractVersion: r.ContractVersion, SupplementStatus: r.SupplementStatus, Services: r.Services, Category: r.Category, Team: r.Team, Manager: r.Manager, OwnerIdentityID: r.OwnerIdentityID, ManagerIdentityID: r.ManagerIdentityID, Status: r.Status, Progress: r.Progress, Due: r.Due, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Version: r.Version}
 }
 
 func applyProjectScope(query *gorm.DB, filter platform.ScopeFilter, alias string) *gorm.DB {

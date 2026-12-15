@@ -127,7 +127,7 @@ func (s *Service) resolveExpenseReference(ctx context.Context, tenant, actor str
 		value.ImplementationPlan = &domain.ImplementationPlan{Personnel: personnel}
 		item = &value
 	}
-	reference := domain.ExpenseReference(p, item, actor, grant, time.Now().UTC())
+	reference := applyHistoricalExpensePolicy(domain.ExpenseReference(p, item, actor, grant, time.Now().UTC()), p, s.HistoricalExpenseEnabled)
 	travel, err := s.expenseTravelFacts(ctx, tenant, actor, p, item, reference, input.OccurredDate)
 	if err != nil {
 		return domain.ExpenseProjectReference{}, err
@@ -246,4 +246,16 @@ func (s *Service) ManageExpenseParticipant(ctx context.Context, p platform.Princ
 		return domain.ExpenseParticipant{}, err
 	}
 	return repo.SaveExpenseParticipant(ctx, scope, domain.ExpenseParticipant{TenantID: p.TenantID, ProjectID: project, SubjectID: in.SubjectID, Status: in.Status, ValidFrom: in.ValidFrom, ValidUntil: in.ValidUntil, GrantedBy: p.IdentityID, Reason: strings.TrimSpace(in.Reason)}, in.ExpectedVersion)
+}
+
+// applyHistoricalExpensePolicy 关闭历史导入项目进入报销链的默认通道。
+// 参数：reference 为领域层已算出的项目引用，project 为来源项目，enabled 为部署开关。
+// 返回值：历史项目且未显式放开时，标记不合格并给出可展示原因；其余原样返回。
+func applyHistoricalExpensePolicy(reference domain.ExpenseProjectReference, project domain.Project, enabled bool) domain.ExpenseProjectReference {
+	if project.SourceKind != "HISTORICAL" || enabled {
+		return reference
+	}
+	reference.Eligible = false
+	reference.ReasonCodes = append(reference.ReasonCodes, "HISTORICAL_PROJECT_EXPENSE_DISABLED")
+	return reference
 }

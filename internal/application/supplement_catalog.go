@@ -22,6 +22,9 @@ func (s *Service) ListSupplementContracts(ctx context.Context, p platform.Princi
 	if project.SourceKind == "NATIVE" {
 		return nil, PreconditionError("原生项目范围变更尚未启用受控审批流程")
 	}
+	if project.SourceKind == "HISTORICAL" {
+		return nil, PreconditionError("历史导入项目不适用合同补充协议")
+	}
 	if s.Contracts == nil {
 		return nil, ErrContractUnavailable
 	}

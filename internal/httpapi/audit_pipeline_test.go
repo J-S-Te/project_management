@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/j-s-te/project-management/internal/auditctx"
 	"github.com/j-s-te/project-management/internal/platform"
 )
 
@@ -197,5 +198,37 @@ func TestPMAuditWriteSuccessFlushesBusinessResponseUnderRequiredAudit(t *testing
 	}
 	if strings.Contains(logs.String(), "report platform audit failed") {
 		t.Fatalf("unexpected failure log: %s", logs.String())
+	}
+}
+
+// TestAuditContextInjectedBeforeHandler 回归审计上下文时序：auditctx 必须在
+// 业务 handler 之前注入，事务内写审计（如历史导入）才能拿到 actor/request_id/IP。
+func TestAuditContextInjectedBeforeHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var logs bytes.Buffer
+	h := &Handler{audit: &stubAuditReporterPM{}, logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	router := gin.New()
+	const probePath = "/api/v1/audit-context-probe"
+	seen := struct{ actor, requestID, clientIP string }{}
+	router.POST(probePath,
+		func(c *gin.Context) {
+			c.Set("principal", platform.Principal{UserID: "user-1"})
+			c.Next()
+		},
+		h.auditWrites(),
+		func(c *gin.Context) {
+			meta := auditctx.FromContext(c.Request.Context())
+			seen.actor, seen.requestID, seen.clientIP = meta.ActorID, meta.RequestID, meta.ClientIP
+			c.String(http.StatusOK, "ok")
+		})
+	request := httptest.NewRequest(http.MethodPost, probePath, strings.NewReader("{}"))
+	request.Header.Set("X-Request-ID", "01JAUDITCTX00000000000000001")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if seen.actor != "user-1" || seen.requestID != "01JAUDITCTX00000000000000001" || seen.clientIP == "" {
+		t.Fatalf("handler auditctx = %+v, want actor/requestID/clientIP injected before handler", seen)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -24,7 +25,10 @@ type ProjectProjection struct {
 	ManagerIdentityID string `json:"manager_identity_id"`
 	OwnerOrgID        string `json:"owner_org_id"`
 	OwnerIdentityID   string `json:"owner_identity_id"`
-	Status            string `json:"status"`
+	// SourceKind 是项目来源（CONTRACT/NATIVE/HISTORICAL），schema 2 起始终输出，
+	// 供数析按来源区分指标；历史行归一为 CONTRACT，避免空值被下游误解。
+	SourceKind string `json:"source_kind"`
+	Status     string `json:"status"`
 	// ReportStage 是服务端派生的项目级报告阶段（与 status 正交的维度）：
 	// NONE/RECTIFYING/COMPILING/REVIEWED/ISSUED/ARCHIVED；"" 表示未进入报告段
 	// （仍有服务项未到现场实施完成）或不可判定（未知报告状态、无服务项、全部终止）。
@@ -92,7 +96,8 @@ func NewProjectProjection(project Project, snapshotID string, items []ProjectSna
 		Type: "project", TenantID: project.TenantID, SnapshotID: snapshotID, ID: project.ID, Name: project.Name,
 		Customer: project.Customer, CustomerID: project.CustomerID, Contract: project.Contract, ContractID: project.ContractID,
 		Category: project.Category, Team: project.Team, Manager: project.Manager, ManagerIdentityID: project.ManagerIdentityID,
-		OwnerOrgID: project.OwnerOrgID, OwnerIdentityID: project.OwnerIdentityID, Status: status, ReportStage: reportStage,
+		OwnerOrgID: project.OwnerOrgID, OwnerIdentityID: project.OwnerIdentityID,
+		SourceKind: normalizedSnapshotSourceKind(project.SourceKind), Status: status, ReportStage: reportStage,
 		Progress: DeriveProjectProgress(active), Risk: IsRiskProject(status, active), InFlight: status != ProjectStatusCompleted,
 		ServiceItems: len(active), CreatedAt: project.CreatedAt.UTC(), UpdatedAt: project.UpdatedAt.UTC(), SourceUpdatedAt: latest.UTC(),
 	}
@@ -118,4 +123,19 @@ func ProjectSnapshotLine(value any) ([]byte, error) {
 		return nil, err
 	}
 	return append(b, '\n'), nil
+}
+
+// normalizedSnapshotSourceKind 把项目来源归一为快照协议词表。
+// 参数：value 为项目记录的来源。
+// 返回值：CONTRACT / NATIVE / HISTORICAL；空值与未知值按 CONTRACT 兜底，
+// 与 projectFromRecord 的历史默认保持一致，避免破坏既有消费者。
+func normalizedSnapshotSourceKind(value string) string {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "NATIVE":
+		return "NATIVE"
+	case "HISTORICAL":
+		return "HISTORICAL"
+	default:
+		return "CONTRACT"
+	}
 }
