@@ -328,7 +328,7 @@
     {
       "code": "project.history.import",
       "name": "导入历史项目",
-      "action": "import",
+      "action": "historical_import",
       "resource_code": "project",
       "resource_name": "项目",
       "risk_level": "HIGH"
