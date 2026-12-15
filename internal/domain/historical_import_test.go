@@ -148,11 +148,14 @@ func TestHistoricalImportDisplayOnlyRequiresDeclaredStatus(t *testing.T) {
 	}
 }
 
-func TestHistoricalImportRejectsNonNumericCustomerID(t *testing.T) {
+func TestHistoricalImportWarnsNonNumericCustomerID(t *testing.T) {
 	input := historicalProjectFixture(HistoricalModeArchived, ProjectStatusFieldCompleted, ReportPhaseArchived)
 	input.CustomerID = "某客户"
-	_, issues, _ := ValidateHistoricalProjectInput(input, historicalCategoryEnabled, historicalToday)
-	if len(issues) == 0 || !strings.Contains(strings.Join(issues, "；"), "数字主键") {
-		t.Fatalf("issues = %v", issues)
+	_, issues, warnings := ValidateHistoricalProjectInput(input, historicalCategoryEnabled, historicalToday)
+	if len(issues) != 0 {
+		t.Fatalf("non-numeric customer id must be a warning, not an issue: %v", issues)
+	}
+	if !strings.Contains(strings.Join(warnings, "；"), "无法关联 CRM 客户历史") {
+		t.Fatalf("warnings = %v", warnings)
 	}
 }

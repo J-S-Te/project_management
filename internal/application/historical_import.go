@@ -217,6 +217,17 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 	if err != nil {
 		return nil, preview, err
 	}
+	// 组织目录可用时校验负责组织是否仍有效（已撤销/停用/不存在 → 警告，不阻断导入）；
+	// 目录未配置、读取失败或结果被截断时跳过提示，避免误报。
+	var organizationStatuses map[string]string
+	if s.OrganizationDirectory != nil {
+		if page, dirErr := s.OrganizationDirectory.ListOrganizations(ctx); dirErr == nil && !page.Truncated {
+			organizationStatuses = make(map[string]string, len(page.Items))
+			for _, item := range page.Items {
+				organizationStatuses[strings.TrimSpace(item.OrganizationID)] = strings.ToUpper(strings.TrimSpace(item.Status))
+			}
+		}
+	}
 
 	sourceIDs := make([]string, 0, len(inputs))
 	seen := make(map[string]int, len(inputs))
@@ -272,6 +283,15 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		plan, problems, warnings := domain.ValidateHistoricalProjectInput(input, categoryEnabled, today)
 		row.Errors = append(row.Errors, problems...)
 		row.Warnings = append(row.Warnings, warnings...)
+		if organizationStatuses != nil {
+			if org := strings.TrimSpace(input.OwnerOrgID); org != "" {
+				if status, ok := organizationStatuses[org]; !ok {
+					row.Warnings = append(row.Warnings, fmt.Sprintf("负责组织 %s 不在组织目录中（可能已不存在或被删除），请核对", org))
+				} else if status != "ACTIVE" {
+					row.Warnings = append(row.Warnings, fmt.Sprintf("负责组织 %s 当前状态为 %s（可能已停用或撤销）", org, status))
+				}
+			}
+		}
 		if row.Mode != domain.HistoricalModeTerminated {
 			for _, item := range plan.Items {
 				if item.Status == domain.ProjectStatusTerminated {
