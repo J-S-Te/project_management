@@ -172,6 +172,9 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 	if !s.HistoricalImportEnabled {
 		return nil, preview, PreconditionError("历史项目导入未启用")
 	}
+	if !s.HistoricalImportRuntimeEnabled(ctx, p.TenantID) {
+		return nil, preview, PreconditionError("历史项目导入未开启，请超级管理员在项目管理页开启")
+	}
 	if !p.Has(HistoricalImportPermission) || !mayCreateProject(p) {
 		return nil, preview, ErrForbidden
 	}

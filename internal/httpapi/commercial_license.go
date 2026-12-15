@@ -43,6 +43,7 @@ var commercialHistoryRoutes = map[string]bool{
 	"/api/v1/navigation": true, "/api/v1/role-catalog": true, "/api/v1/rule-configuration-catalog": true,
 	"/api/v1/project-creation-capabilities": true,
 	"/api/v1/history-import/template":       true,
+	"/api/v1/history-import/setting":        true,
 	"/api/v1/history-import/batches":        true,
 	"/api/v1/history-import/batches/:id":    true,
 	"/api/v1/dashboard":                     true, "/api/v1/projects": true, "/api/v1/projects-monitoring": true,

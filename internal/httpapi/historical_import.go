@@ -338,3 +338,34 @@ func (h *Handler) reviseHistoricalProject(c *gin.Context) {
 	}
 	writeData(c, http.StatusOK, project)
 }
+
+// getHistoricalImportSetting 返回租户的历史导入运行开关（仅项目超级管理员）。
+// 参数：c 为具备 project.history.import 的已鉴权请求。
+// 返回值：无；输出开关状态、版本与能力位。
+func (h *Handler) getHistoricalImportSetting(c *gin.Context) {
+	setting, err := h.service.GetHistoricalImportSetting(c.Request.Context(), principal(c))
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, setting)
+}
+
+// putHistoricalImportSetting 由超级管理员切换租户历史导入运行开关（版本乐观锁）。
+// 参数：c 为已鉴权请求，正文为 enabled 与 expected_version。
+// 返回值：无；输出更新后的设置。
+func (h *Handler) putHistoricalImportSetting(c *gin.Context) {
+	var input struct {
+		Enabled         bool   `json:"enabled"`
+		ExpectedVersion uint64 `json:"expected_version"`
+	}
+	if !decode(c, &input) {
+		return
+	}
+	setting, err := h.service.SetHistoricalImportSetting(c.Request.Context(), principal(c), input.Enabled, input.ExpectedVersion)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	writeData(c, http.StatusOK, setting)
+}

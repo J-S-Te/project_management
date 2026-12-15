@@ -401,3 +401,71 @@ func TestReviseHistoricalProjectRejectsInvalidSourceID(t *testing.T) {
 		t.Fatal("want validation error for control characters in source id")
 	}
 }
+
+// historicalImportSettingFake 是带运行开关存储的替身：仅此类型实现 setting store，
+// 避免影响其它用例默认的"无开关即按能力位"语义。
+type historicalImportSettingFake struct {
+	historicalImportRepo
+	setting HistoricalImportSetting
+	saved   HistoricalImportSetting
+}
+
+func (r *historicalImportSettingFake) GetHistoricalImportSetting(context.Context, string) (HistoricalImportSetting, error) {
+	return r.setting, nil
+}
+
+func (r *historicalImportSettingFake) SetHistoricalImportSetting(_ context.Context, _ string, enabled bool, expectedVersion uint64, actor string) (HistoricalImportSetting, error) {
+	if expectedVersion != r.setting.Version {
+		return HistoricalImportSetting{}, ReasonError{Kind: ErrConflict, Reason: "开关已被其他管理员修改，请刷新后重试"}
+	}
+	r.saved = HistoricalImportSetting{Enabled: enabled, Version: r.setting.Version + 1, UpdatedBy: actor}
+	r.setting = r.saved
+	return r.saved, nil
+}
+
+func TestHistoricalImportSettingOnlySuperAdmin(t *testing.T) {
+	service := &Service{Repo: &historicalImportSettingFake{}, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	if _, err := service.GetHistoricalImportSetting(context.Background(), principal); err != nil {
+		t.Fatalf("admin get: %v", err)
+	}
+	principal.Roles = []string{"business_admin"}
+	if _, err := service.GetHistoricalImportSetting(context.Background(), principal); err == nil {
+		t.Fatal("non-admin must be forbidden")
+	}
+	if _, err := service.SetHistoricalImportSetting(context.Background(), principal, true, 0); err == nil {
+		t.Fatal("non-admin set must be forbidden")
+	}
+}
+
+func TestHistoricalImportSettingToggleAndCapabilityGate(t *testing.T) {
+	service := &Service{Repo: &historicalImportSettingFake{}, HistoricalImportEnabled: true}
+	principal := historicalImportPrincipal()
+	setting, err := service.SetHistoricalImportSetting(context.Background(), principal, true, 0)
+	if err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if !setting.Enabled || setting.Version != 1 || !setting.CapabilityEnabled {
+		t.Fatalf("setting = %+v", setting)
+	}
+	// 版本不匹配 → 冲突。
+	if _, err := service.SetHistoricalImportSetting(context.Background(), principal, false, 0); err == nil {
+		t.Fatal("stale version must conflict")
+	}
+	service.HistoricalImportEnabled = false
+	if _, err := service.SetHistoricalImportSetting(context.Background(), principal, true, 1); err == nil {
+		t.Fatal("capability off must reject set")
+	}
+}
+
+func TestPreviewRequiresRuntimeSwitchEnabled(t *testing.T) {
+	service := &Service{Repo: &historicalImportSettingFake{}, HistoricalImportEnabled: true}
+	if _, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalImportInput()}); err == nil {
+		t.Fatal("runtime switch off must block preview")
+	}
+	repo := &historicalImportSettingFake{setting: HistoricalImportSetting{Enabled: true, Version: 1}}
+	service = &Service{Repo: repo, HistoricalImportEnabled: true}
+	if _, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalImportInput()}); err != nil {
+		t.Fatalf("switch on preview: %v", err)
+	}
+}
