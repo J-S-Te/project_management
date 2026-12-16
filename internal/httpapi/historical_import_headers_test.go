@@ -25,13 +25,13 @@ func TestHistoricalImportCSVAcceptsLatestPreviousAndLegacyProjectHeaders(t *test
 	}
 	for _, set := range sets {
 		content := strings.Join(set.headers, ",") + "\nHIST-1,项目,客户,1,mgr,org,2024-01-01,团队,等保测评,,ARCHIVED,\n"
-		rows, err := parseImportCSV([]byte(content), historicalProjectHeaderVariants, 500)
+		rows, _, err := parseImportCSV([]byte(content), historicalProjectHeaderVariants, 500)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("%s headers rejected: rows=%d err=%v", set.name, len(rows), err)
 		}
 	}
 	latest := strings.Join(historicalProjectHeaders, ",") + "\n"
-	if _, err := parseImportCSV([]byte(strings.Replace(latest, "历史项目编号", "编号", 1)), historicalProjectHeaderVariants, 500); err == nil {
+	if _, _, err := parseImportCSV([]byte(strings.Replace(latest, "历史项目编号", "编号", 1)), historicalProjectHeaderVariants, 500); err == nil {
 		t.Fatal("unknown header must be rejected")
 	}
 }
@@ -48,7 +48,7 @@ func TestHistoricalImportCSVAcceptsLatestPreviousAndLegacyServiceItemHeaders(t *
 	}
 	row := "HIST-1,1,等保测评,杭州,site-1,第一批,,系统A,三级,等保2.0,STANDARD,现场实施完成,ARCHIVED,2024-01-01,2024-02-01,lead-1,mgr-1,eng-1,CODE1\n"
 	for _, set := range sets {
-		rows, err := parseImportCSV([]byte(strings.Join(set.headers, ",")+"\n"+row), historicalServiceItemHeaderVariants, 3000)
+		rows, _, err := parseImportCSV([]byte(strings.Join(set.headers, ",")+"\n"+row), historicalServiceItemHeaderVariants, 3000)
 		if err != nil {
 			t.Fatalf("%s headers rejected: %v", set.name, err)
 		}
@@ -86,8 +86,17 @@ func TestHistoricalImportTemplateUsesLatestChineseHeaders(t *testing.T) {
 	if strings.Contains(projects, "source_id") || strings.Contains(items, "report_status") {
 		t.Fatal("template must use chinese headers only")
 	}
-	if len(historicalProjectHeaders) != len(historicalProjectPreviousHeaders) || len(historicalProjectHeaders) != len(historicalProjectLegacyHeaders) {
-		t.Fatal("project header sets must keep the same column count")
+	// 新模板去掉了「客户编号」列（客户名称统一填「委托单位」）；旧版中文/英文表头仍保留该列以兼容既有文件。
+	if strings.Contains(strings.Join(historicalProjectHeaders, ","), "客户编号") || len(historicalProjectHeaders) != 11 {
+		t.Fatalf("latest project headers must drop 客户编号 (got %d cols): %v", len(historicalProjectHeaders), historicalProjectHeaders)
+	}
+	for _, legacy := range []struct {
+		headers []string
+		key     string
+	}{{historicalProjectPreviousHeaders, "客户编号"}, {historicalProjectLegacyHeaders, "customer_id"}} {
+		if len(legacy.headers) != 12 || !strings.Contains(strings.Join(legacy.headers, ","), legacy.key) {
+			t.Fatalf("legacy project headers must keep %s: %v", legacy.key, legacy.headers)
+		}
 	}
 	if len(historicalServiceItemHeaders) != len(historicalServiceItemPreviousHeaders) || len(historicalServiceItemHeaders) != len(historicalServiceItemLegacyHeaders) {
 		t.Fatal("service item header sets must keep the same column count")
@@ -140,7 +149,7 @@ func TestHistoricalImportTemplateReturnsExampleCSV(t *testing.T) {
 	if len(projectRecords[1]) != len(historicalProjectHeaders) {
 		t.Fatalf("project example row columns=%d want=%d", len(projectRecords[1]), len(historicalProjectHeaders))
 	}
-	if _, err := parseImportCSV([]byte(envelope.Data["projects_example_csv"]), historicalProjectHeaderVariants, domain.MaxHistoricalProjects); err != nil {
+	if _, _, err := parseImportCSV([]byte(envelope.Data["projects_example_csv"]), historicalProjectHeaderVariants, domain.MaxHistoricalProjects); err != nil {
 		t.Fatalf("project example rejected by parser: %v", err)
 	}
 	itemRecords := parseCSV(envelope.Data["service_items_example_csv"])
@@ -150,7 +159,7 @@ func TestHistoricalImportTemplateReturnsExampleCSV(t *testing.T) {
 	if len(itemRecords[1]) != len(historicalServiceItemHeaders) {
 		t.Fatalf("service item example row columns=%d want=%d", len(itemRecords[1]), len(historicalServiceItemHeaders))
 	}
-	if _, err := parseImportCSV([]byte(envelope.Data["service_items_example_csv"]), historicalServiceItemHeaderVariants, 3000); err != nil {
+	if _, _, err := parseImportCSV([]byte(envelope.Data["service_items_example_csv"]), historicalServiceItemHeaderVariants, 3000); err != nil {
 		t.Fatalf("service item example rejected by parser: %v", err)
 	}
 

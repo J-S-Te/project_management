@@ -26,7 +26,7 @@ const maximumHistoricalImportRequestBytes = 2*maximumHistoricalImportBytes + 1<<
 // historicalProjectHeaders 是 projects.csv 的最新中文表头（顺序即模板列顺序）。
 // 面向业务人员：人员/组织可填姓名/名称，导入方式可填中文；列顺序与原英文模板一致。
 var historicalProjectHeaders = []string{
-	"历史项目编号", "项目名称", "委托单位", "客户编号", "项目经理", "负责组织",
+	"历史项目编号", "项目名称", "委托单位", "项目经理", "负责组织",
 	"项目期限", "团队", "检测类别", "原合同编号", "导入方式", "声明状态",
 }
 
@@ -77,7 +77,7 @@ var historicalServiceItemHeaderVariants = [][]string{
 // 示例中存在可被人员/组织目录识别为姓名的占位填写（张三、李四、王五、示例测评中心），
 // 仅用于展示新写法，用户应替换为本租户真实存在的姓名/组织名称后导入。
 var historicalProjectExampleRow = []string{
-	"HIST-DEMO-001", "示例等保测评项目", "示例委托单位", "10001", "张三", "示例测评中心",
+	"HIST-DEMO-001", "示例等保测评项目", "示例委托单位", "张三", "示例测评中心",
 	"2026-12-31", "示例团队", "等保测评", "HT-DEMO-001", "已完结", "",
 }
 
@@ -202,14 +202,15 @@ func (h *Handler) readHistoricalImport(c *gin.Context) ([]domain.HistoricalProje
 	combined = append(combined, itemsContent...)
 	contentHash := application.ImportContentHash(combined)
 
-	projectRecords, err := parseImportCSV(projectsContent, historicalProjectHeaderVariants, domain.MaxHistoricalProjects)
+	projectRecords, projectHeader, err := parseImportCSV(projectsContent, historicalProjectHeaderVariants, domain.MaxHistoricalProjects)
 	if err != nil {
 		return nil, "", err
 	}
-	itemRecords, err := parseImportCSV(itemsContent, historicalServiceItemHeaderVariants, application.MaxHistoricalItemsPerBatch)
+	itemRecords, _, err := parseImportCSV(itemsContent, historicalServiceItemHeaderVariants, application.MaxHistoricalItemsPerBatch)
 	if err != nil {
 		return nil, "", err
 	}
+	projectColumns := historicalProjectColumnIndex(projectHeader)
 	itemsByProject, err := historicalItemsByProject(itemRecords)
 	if err != nil {
 		return nil, "", err
@@ -217,19 +218,28 @@ func (h *Handler) readHistoricalImport(c *gin.Context) ([]domain.HistoricalProje
 	inputs := make([]domain.HistoricalProjectInput, 0, len(projectRecords))
 	seen := make(map[string]struct{}, len(projectRecords))
 	for index, record := range projectRecords {
+		// 按表头列名取值：新版模板去掉了「客户编号」列（客户名称填「委托单位」），
+		// 旧版模板（含客户编号）仍按各自列位置兼容。
+		value := func(key string) string {
+			column, ok := projectColumns[key]
+			if !ok {
+				return ""
+			}
+			return cell(record, column)
+		}
 		input := domain.HistoricalProjectInput{
-			SourceID:          cell(record, 0),
-			Name:              cell(record, 1),
-			Customer:          cell(record, 2),
-			CustomerID:        cell(record, 3),
-			ManagerIdentityID: cell(record, 4),
-			OwnerOrgID:        cell(record, 5),
-			Due:               cell(record, 6),
-			Team:              cell(record, 7),
-			Category:          cell(record, 8),
-			Contract:          cell(record, 9),
-			Mode:              cell(record, 10),
-			DeclaredStatus:    cell(record, 11),
+			SourceID:          value("source_id"),
+			Name:              value("name"),
+			Customer:          value("customer"),
+			CustomerID:        value("customer_id"),
+			ManagerIdentityID: value("manager_identity_id"),
+			OwnerOrgID:        value("owner_org_id"),
+			Due:               value("due"),
+			Team:              value("team"),
+			Category:          value("category"),
+			Contract:          value("contract"),
+			Mode:              value("mode"),
+			DeclaredStatus:    value("declared_status"),
 		}
 		key := strings.TrimSpace(input.SourceID)
 		if key != "" {
@@ -267,7 +277,7 @@ func readImportCSVFile(c *gin.Context, field string) ([]byte, error) {
 // parseImportCSV 解析 CSV 并校验表头、单元格长度与数据行数上限。
 // 参数：content 为文件内容，headers 为可接受的表头集合（任一完全匹配即可），maxDataRows 为数据行数上限。
 // 返回值：除表头外的数据行；超限在读取阶段立即返回 422，不先构造整批结构。
-func parseImportCSV(content []byte, headers [][]string, maxDataRows int) ([][]string, error) {
+func parseImportCSV(content []byte, headers [][]string, maxDataRows int) ([][]string, []string, error) {
 	reader := csv.NewReader(bytes.NewReader(content))
 	reader.FieldsPerRecord = -1
 	records := make([][]string, 0, 64)
@@ -277,30 +287,30 @@ func parseImportCSV(content []byte, headers [][]string, maxDataRows int) ([][]st
 			break
 		}
 		if err != nil {
-			return nil, application.ValidationError("CSV 格式错误，请使用下载的模板")
+			return nil, nil, application.ValidationError("CSV 格式错误，请使用下载的模板")
 		}
 		for _, value := range row {
 			if len(value) > 2000 {
-				return nil, application.ValidationError("单元格内容过长")
+				return nil, nil, application.ValidationError("单元格内容过长")
 			}
 		}
 		records = append(records, row)
 		if maxDataRows > 0 && len(records)-1 > maxDataRows {
-			return nil, application.ValidationError(fmt.Sprintf("数据行数超过上限（最多 %d 行）", maxDataRows))
+			return nil, nil, application.ValidationError(fmt.Sprintf("数据行数超过上限（最多 %d 行）", maxDataRows))
 		}
 	}
 	if len(records) == 0 {
-		return nil, application.ValidationError("CSV 为空，请使用下载的模板")
+		return nil, nil, application.ValidationError("CSV 为空，请使用下载的模板")
 	}
 	header := records[0]
 	header[0] = strings.TrimPrefix(strings.TrimSpace(header[0]), "\ufeff")
 	if len(headers) == 0 {
-		return nil, application.ValidationError("CSV 表头未配置")
+		return nil, nil, application.ValidationError("CSV 表头未配置")
 	}
 	if len(header) < len(headers[0]) {
-		return nil, application.ValidationError("CSV 表头列数不足，请使用下载的模板")
+		return nil, nil, application.ValidationError("CSV 表头列数不足，请使用下载的模板")
 	}
-	matched := false
+	var matchedHeader []string
 	for _, candidate := range headers {
 		if len(header) < len(candidate) {
 			continue
@@ -313,14 +323,14 @@ func parseImportCSV(content []byte, headers [][]string, maxDataRows int) ([][]st
 			}
 		}
 		if ok {
-			matched = true
+			matchedHeader = candidate
 			break
 		}
 	}
-	if !matched {
-		return nil, application.ValidationError("CSV 表头不匹配，请使用下载的模板（最新中文表头、上一版中文表头或旧英文表头均可）")
+	if matchedHeader == nil {
+		return nil, nil, application.ValidationError("CSV 表头不匹配，请使用下载的模板（最新中文表头、上一版中文表头或旧英文表头均可）")
 	}
-	return records[1:], nil
+	return records[1:], matchedHeader, nil
 }
 
 // historicalItemsByProject 按项目编号分组服务项行。
@@ -458,4 +468,39 @@ func (h *Handler) putHistoricalImportSetting(c *gin.Context) {
 		return
 	}
 	writeData(c, http.StatusOK, setting)
+}
+
+// historicalProjectHeaderKeys 把各版本表头列名归一到内部字段键。
+// 新版模板去掉了「客户编号」列，列数由 12 变 11，不能再按固定下标取值；
+// 旧版中文与英文表头（含客户编号）仍可解析，客户编号按原值写入。
+var historicalProjectHeaderKeys = map[string]string{
+	"历史项目编号": "source_id", "source_id": "source_id",
+	"项目名称": "name", "name": "name",
+	"委托单位": "customer", "customer": "customer",
+	"客户编号": "customer_id", "customer_id": "customer_id",
+	"项目经理": "manager_identity_id", "项目经理身份标识": "manager_identity_id", "manager_identity_id": "manager_identity_id",
+	"负责组织": "owner_org_id", "负责组织编号": "owner_org_id", "owner_org_id": "owner_org_id",
+	"项目期限": "due", "due": "due",
+	"团队": "team", "team": "team",
+	"检测类别": "category", "category": "category",
+	"原合同编号": "contract", "contract": "contract",
+	"导入方式": "mode", "导入档位": "mode", "mode": "mode",
+	"声明状态": "declared_status", "declared_status": "declared_status",
+}
+
+// historicalProjectColumnIndex 由匹配到的表头生成字段键到列下标的映射。
+// 参数：header 为已匹配的模板表头（不含未知列）。
+// 返回值：内部字段键到列下标的映射；旧模板缺少的列不出现（按空串处理）。
+func historicalProjectColumnIndex(header []string) map[string]int {
+	index := make(map[string]int, len(header))
+	for i, name := range header {
+		key, ok := historicalProjectHeaderKeys[strings.TrimSpace(name)]
+		if !ok {
+			continue
+		}
+		if _, exists := index[key]; !exists {
+			index[key] = i
+		}
+	}
+	return index
 }
