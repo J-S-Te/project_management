@@ -192,6 +192,8 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 	if totalItems > MaxHistoricalItemsPerBatch {
 		return nil, preview, ValidationError(fmt.Sprintf("单批服务项总数不能超过 %d，请拆分导入", MaxHistoricalItemsPerBatch))
 	}
+	// 导入方式允许填中文，先归一为内部代码，再参与接管能力校验与领域校验。
+	inputs = normalizeHistoricalInputModes(inputs)
 	reader, ok := s.Repo.(historicalCategoryReader)
 	if !ok {
 		return nil, preview, PreconditionError("检测类别目录不可用")
@@ -217,17 +219,11 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 	if err != nil {
 		return nil, preview, err
 	}
-	// 组织目录可用时校验负责组织是否仍有效（已撤销/停用/不存在 → 警告，不阻断导入）；
-	// 目录未配置、读取失败或结果被截断时跳过提示，避免误报。
-	var organizationStatuses map[string]string
-	if s.OrganizationDirectory != nil {
-		if page, dirErr := s.OrganizationDirectory.ListOrganizations(ctx); dirErr == nil && !page.Truncated {
-			organizationStatuses = make(map[string]string, len(page.Items))
-			for _, item := range page.Items {
-				organizationStatuses[strings.TrimSpace(item.OrganizationID)] = strings.ToUpper(strings.TrimSpace(item.Status))
-			}
-		}
-	}
+	// 组织目录与人员目录的解析器：本次整批校验共享组织目录快照与姓名查询缓存，
+	// 避免逐行/逐人重复调用平台目录。
+	organizationCatalog := newHistoricalOrganizationCatalog(s.OrganizationDirectory)
+	organizationCatalog.load(ctx)
+	personnelResolver := newHistoricalPersonnelNameResolver(s.Personnel)
 
 	sourceIDs := make([]string, 0, len(inputs))
 	seen := make(map[string]int, len(inputs))
@@ -263,8 +259,60 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		rowNo := index + 1
 		row := HistoricalImportPreviewRow{
 			RowNo: rowNo, SourceID: strings.TrimSpace(input.SourceID), Name: strings.TrimSpace(input.Name),
-			Mode: strings.ToUpper(strings.TrimSpace(input.Mode)), ItemCount: len(input.Items),
+			Mode: input.Mode, ItemCount: len(input.Items),
 		}
+
+		// 解析层归一：人员姓名/组织名称先换成内部标识，再走既有校验。
+		// 解析失败只记录到当前行 Errors，不返回调用级错误中断整批预览。
+		normalized := input
+		ownerOrgFailed := false
+		if resolved, issue := personnelResolver.resolveIdentity(ctx, normalized.ManagerIdentityID); issue != "" {
+			row.Errors = appendHistoricalImportError(row.Errors, "项目经理："+issue)
+			normalized.ManagerIdentityID = ""
+		} else {
+			normalized.ManagerIdentityID = resolved
+		}
+		if resolved, issue := organizationCatalog.resolve(ctx, normalized.OwnerOrgID); issue != "" {
+			row.Errors = appendHistoricalImportError(row.Errors, issue)
+			ownerOrgFailed = true
+		} else {
+			normalized.OwnerOrgID = resolved
+		}
+		normalizedItems := make([]domain.HistoricalServiceItemInput, len(input.Items))
+		for itemIndex, rawItem := range input.Items {
+			item := rawItem
+			itemNo := itemIndex + 1
+			if resolved, issue := personnelResolver.resolveIdentity(ctx, item.TeamLeadID); issue != "" {
+				row.Errors = appendHistoricalImportError(row.Errors, fmt.Sprintf("第 %d 个服务项：团队负责人：%s", itemNo, issue))
+				item.TeamLeadID = ""
+			} else {
+				item.TeamLeadID = resolved
+			}
+			if resolved, issue := personnelResolver.resolveIdentity(ctx, item.ProjectManagerID); issue != "" {
+				row.Errors = appendHistoricalImportError(row.Errors, fmt.Sprintf("第 %d 个服务项：项目经理：%s", itemNo, issue))
+				item.ProjectManagerID = ""
+			} else {
+				item.ProjectManagerID = resolved
+			}
+			var engineers []string
+			if len(item.EngineerIDs) > 0 {
+				engineers = make([]string, 0, len(item.EngineerIDs))
+			}
+			for _, rawEngineer := range item.EngineerIDs {
+				resolved, issue := personnelResolver.resolveIdentity(ctx, rawEngineer)
+				if issue != "" {
+					row.Errors = appendHistoricalImportError(row.Errors, fmt.Sprintf("第 %d 个服务项：工程师：%s", itemNo, issue))
+					continue
+				}
+				if resolved != "" {
+					engineers = append(engineers, resolved)
+				}
+			}
+			item.EngineerIDs = engineers
+			normalizedItems[itemIndex] = item
+		}
+		normalized.Items = normalizedItems
+		input = normalized
 		if _, dup := duplicate[rowNo]; dup {
 			row.Errors = append(row.Errors, "同一文件内历史项目编号重复")
 		}
@@ -272,7 +320,7 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 			// 不回显内部项目 ID：受限范围主体不应通过预览枚举同租户其他项目的存在与编号。
 			row.Errors = append(row.Errors, "该历史项目编号已存在，如需补录请走更正流程")
 		}
-		if !filter.AllowAll {
+		if !filter.AllowAll && !ownerOrgFailed {
 			// 与原生建项同口径：非全范围主体必须给出属于自身组织范围的负责组织；
 			// 仅按 OrganizationIDs 判定，避免 SELF/PROJECT-only 范围被整体跳过。
 			org := strings.TrimSpace(input.OwnerOrgID)
@@ -283,9 +331,9 @@ func (s *Service) validateHistoricalImport(ctx context.Context, p platform.Princ
 		plan, problems, warnings := domain.ValidateHistoricalProjectInput(input, categoryEnabled, today)
 		row.Errors = append(row.Errors, problems...)
 		row.Warnings = append(row.Warnings, warnings...)
-		if organizationStatuses != nil {
+		if !ownerOrgFailed && organizationCatalog.complete() {
 			if org := strings.TrimSpace(input.OwnerOrgID); org != "" {
-				if status, ok := organizationStatuses[org]; !ok {
+				if status, ok := organizationCatalog.status(org); !ok {
 					row.Warnings = append(row.Warnings, fmt.Sprintf("负责组织 %s 不在组织目录中（可能已不存在或被删除），请核对", org))
 				} else if status != "ACTIVE" {
 					row.Warnings = append(row.Warnings, fmt.Sprintf("负责组织 %s 当前状态为 %s（可能已停用或撤销）", org, status))

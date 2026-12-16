@@ -23,15 +23,28 @@ const maximumHistoricalImportBytes = 2 << 20
 // 在 FormFile/ParseMultipartForm 之前生效，避免超大请求先落盘/进内存再被拒绝。
 const maximumHistoricalImportRequestBytes = 2*maximumHistoricalImportBytes + 1<<20
 
-// historicalProjectHeaders 是 projects.csv 的中文表头（顺序即模板列顺序）。
-// 面向业务人员：模板与提示统一用中文列名；列顺序与原英文模板一致。
+// historicalProjectHeaders 是 projects.csv 的最新中文表头（顺序即模板列顺序）。
+// 面向业务人员：人员/组织可填姓名/名称，导入方式可填中文；列顺序与原英文模板一致。
 var historicalProjectHeaders = []string{
+	"历史项目编号", "项目名称", "委托单位", "客户编号", "项目经理", "负责组织",
+	"项目期限", "团队", "检测类别", "原合同编号", "导入方式", "声明状态",
+}
+
+// historicalServiceItemHeaders 是 service_items.csv 的最新中文表头。
+var historicalServiceItemHeaders = []string{
+	"历史项目编号", "序号", "检测类别", "实施场所", "场所编码", "批次", "要求", "系统",
+	"系统等级", "体系标准", "检测方法", "服务项状态", "报告阶段",
+	"计划开始", "计划结束", "团队负责人", "项目经理", "工程师", "必检能力码",
+}
+
+// historicalProjectPreviousHeaders / historicalServiceItemPreviousHeaders 是上一版中文表头：
+// 兼容此前已按旧中文模板填写/保存的文件，列顺序与最新表头一致。
+var historicalProjectPreviousHeaders = []string{
 	"历史项目编号", "项目名称", "委托单位", "客户编号", "项目经理身份标识", "负责组织编号",
 	"项目期限", "团队", "检测类别", "原合同编号", "导入档位", "声明状态",
 }
 
-// historicalServiceItemHeaders 是 service_items.csv 的中文表头。
-var historicalServiceItemHeaders = []string{
+var historicalServiceItemPreviousHeaders = []string{
 	"历史项目编号", "序号", "检测类别", "实施场所", "场所编码", "批次", "要求", "系统",
 	"系统等级", "体系标准", "检测方法", "服务项状态", "报告阶段",
 	"计划开始", "计划结束", "团队负责人标识", "项目经理标识", "工程师标识", "必检能力码",
@@ -51,18 +64,58 @@ var historicalServiceItemLegacyHeaders = []string{
 }
 
 // historicalProjectHeaderVariants / historicalServiceItemHeaderVariants 是可接受表头集合：
-// 中文为模板默认，英文保留向后兼容。
-var historicalProjectHeaderVariants = [][]string{historicalProjectHeaders, historicalProjectLegacyHeaders}
-var historicalServiceItemHeaderVariants = [][]string{historicalServiceItemHeaders, historicalServiceItemLegacyHeaders}
+// 最新中文为模板默认，上一版中文与最初英文保留向后兼容。
+var historicalProjectHeaderVariants = [][]string{
+	historicalProjectHeaders, historicalProjectPreviousHeaders, historicalProjectLegacyHeaders,
+}
+var historicalServiceItemHeaderVariants = [][]string{
+	historicalServiceItemHeaders, historicalServiceItemPreviousHeaders, historicalServiceItemLegacyHeaders,
+}
 
-// historicalImportTemplate 返回两张导入模板的 CSV 文本，供前端直接下载。
+// historicalProjectExampleRow / historicalServiceItemExampleRow 是模板示例行：
+// 使用中文导入方式、人员姓名与组织名称，内部编号一律使用明显的示例占位值，不编造真实 ID。
+// 示例中存在可被人员/组织目录识别为姓名的占位填写（张三、李四、王五、示例测评中心），
+// 仅用于展示新写法，用户应替换为本租户真实存在的姓名/组织名称后导入。
+var historicalProjectExampleRow = []string{
+	"HIST-DEMO-001", "示例等保测评项目", "示例委托单位", "10001", "张三", "示例测评中心",
+	"2026-12-31", "示例团队", "等保测评", "HT-DEMO-001", "已完结", "",
+}
+
+var historicalServiceItemExampleRow = []string{
+	"HIST-DEMO-001", "1", "等保测评", "示例实施场所", "SITE-DEMO-001", "第一批", "示例要求", "示例系统",
+	"三级", "等保2.0", "STANDARD", "现场实施完成", "ARCHIVED",
+	"2026-01-01", "2026-06-30", "李四", "张三", "王五", "CODE-DEMO-001",
+}
+
+// historicalImportTemplate 返回两张导入模板的 CSV 文本（纯表头）与示例 CSV，供前端展示/下载。
 // 参数：c 为具备 project.history.import 的请求。
-// 返回值：无；输出 {projects_csv, service_items_csv}。
+// 返回值：无；输出 {projects_csv, service_items_csv, projects_example_csv, service_items_example_csv}。
 func (h *Handler) historicalImportTemplate(c *gin.Context) {
-	writeData(c, http.StatusOK, gin.H{
-		"projects_csv":      strings.Join(historicalProjectHeaders, ",") + "\n",
-		"service_items_csv": strings.Join(historicalServiceItemHeaders, ",") + "\n",
-	})
+	writeData(c, http.StatusOK, historicalImportTemplateData())
+}
+
+// historicalImportTemplateData 组装模板响应 data：纯表头模板与含一行示例的示例 CSV 并存。
+// 参数：无。
+// 返回值：响应 data 映射。
+func historicalImportTemplateData() gin.H {
+	return gin.H{
+		"projects_csv":              strings.Join(historicalProjectHeaders, ",") + "\n",
+		"service_items_csv":         strings.Join(historicalServiceItemHeaders, ",") + "\n",
+		"projects_example_csv":      historicalExampleCSV(historicalProjectHeaders, historicalProjectExampleRow),
+		"service_items_example_csv": historicalExampleCSV(historicalServiceItemHeaders, historicalServiceItemExampleRow),
+	}
+}
+
+// historicalExampleCSV 把表头与一行示例编码为 CSV（按需加引号并保留换行）。
+// 参数：headers 为表头，row 为一行示例数据。
+// 返回值：CSV 文本。
+func historicalExampleCSV(headers, row []string) string {
+	var builder strings.Builder
+	writer := csv.NewWriter(&builder)
+	_ = writer.Write(headers)
+	_ = writer.Write(row)
+	writer.Flush()
+	return builder.String()
 }
 
 // previewHistoricalImport 只读预检整批历史项目，不写库。
@@ -175,7 +228,7 @@ func (h *Handler) readHistoricalImport(c *gin.Context) ([]domain.HistoricalProje
 			Team:              cell(record, 7),
 			Category:          cell(record, 8),
 			Contract:          cell(record, 9),
-			Mode:              strings.ToUpper(cell(record, 10)),
+			Mode:              cell(record, 10),
 			DeclaredStatus:    cell(record, 11),
 		}
 		key := strings.TrimSpace(input.SourceID)
@@ -265,7 +318,7 @@ func parseImportCSV(content []byte, headers [][]string, maxDataRows int) ([][]st
 		}
 	}
 	if !matched {
-		return nil, application.ValidationError("CSV 表头不匹配，请使用下载的模板（中文表头或旧英文表头均可）")
+		return nil, application.ValidationError("CSV 表头不匹配，请使用下载的模板（最新中文表头、上一版中文表头或旧英文表头均可）")
 	}
 	return records[1:], nil
 }

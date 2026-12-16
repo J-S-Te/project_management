@@ -142,6 +142,24 @@ func IsHistoricalMode(mode string) bool {
 	}
 }
 
+// NormalizeHistoricalMode 把导入方式列的中文写法或英文代码归一为内部档位代码。
+// 参数：raw 为用户填写的导入方式（已完结/进行中/接管/进行中接管/已终止/仅展示或英文代码）。
+// 返回值：内部档位代码；无法识别的值原样（去空白、大写）返回，交由校验拒绝。
+func NormalizeHistoricalMode(raw string) string {
+	value := strings.TrimSpace(raw)
+	switch value {
+	case "已完结":
+		return HistoricalModeArchived
+	case "进行中", "接管", "进行中接管":
+		return HistoricalModeTakeover
+	case "已终止":
+		return HistoricalModeTerminated
+	case "仅展示":
+		return HistoricalModeDisplayOnly
+	}
+	return strings.ToUpper(value)
+}
+
 // HistoricalTakeoverStatuses 返回 TAKEOVER 允许的派生项目状态（只读副本）。
 // 参数：无。
 // 返回值：状态切片。
@@ -157,7 +175,7 @@ func HistoricalTakeoverStatuses() []string {
 // 返回值：通过校验的计划、校验问题、非阻断警告；任一问题即不允许落库，
 // 警告只用于预览提示（例如导入后会立即超期），不得当作失败原因。
 func ValidateHistoricalProjectInput(input HistoricalProjectInput, categoryEnabled func(string) bool, today time.Time) (HistoricalProjectPlan, []string, []string) {
-	plan := HistoricalProjectPlan{Mode: strings.ToUpper(strings.TrimSpace(input.Mode)), DeclaredStatus: strings.TrimSpace(input.DeclaredStatus)}
+	plan := HistoricalProjectPlan{Mode: NormalizeHistoricalMode(input.Mode), DeclaredStatus: strings.TrimSpace(input.DeclaredStatus)}
 	issues := make([]string, 0, 4)
 	fail := func(format string, args ...any) { issues = append(issues, fmt.Sprintf(format, args...)) }
 
@@ -506,4 +524,11 @@ func yesNoDomain(ok bool) string {
 // 返回值：与导入校验共用同一正则判定。
 func ValidHistoricalSourceID(value string) bool {
 	return historicalSourceIDPattern.MatchString(value)
+}
+
+// ValidHistoricalIdentity 判断一个值是否已是符合人员标识正则的内部身份标识。
+// 参数：value 为去空白后的输入值。
+// 返回值：符合时按用户编号原样使用，不再当作姓名查询人员目录。
+func ValidHistoricalIdentity(value string) bool {
+	return historicalIdentityPattern.MatchString(value)
 }

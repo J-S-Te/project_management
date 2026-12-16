@@ -494,14 +494,14 @@ func TestPreviewHistoricalImportWarnsDisabledOwnerOrg(t *testing.T) {
 	}
 }
 
-func TestPreviewHistoricalImportWarnsMissingOwnerOrg(t *testing.T) {
+func TestPreviewHistoricalImportRejectsMissingOwnerOrgWhenDirectoryAvailable(t *testing.T) {
 	service := &Service{Repo: &historicalImportRepo{}, HistoricalImportEnabled: true,
 		OrganizationDirectory: stubOrganizationDirectory{page: platform.OrganizationDirectoryPage{Items: []platform.OrganizationDirectoryItem{{OrganizationID: "org-other", Status: "ACTIVE"}}}}}
 	preview, err := service.PreviewHistoricalImport(context.Background(), historicalImportPrincipal(), []domain.HistoricalProjectInput{historicalImportInput()})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(strings.Join(preview.Rows[0].Warnings, "；"), "不在组织目录中") {
-		t.Fatalf("warnings = %v", preview.Rows[0].Warnings)
+	if preview.Invalid != 1 || !strings.Contains(strings.Join(preview.Rows[0].Errors, "；"), "未在组织目录找到「org-1」") {
+		t.Fatalf("preview = %+v", preview)
 	}
 }
