@@ -23,18 +23,37 @@ const maximumHistoricalImportBytes = 2 << 20
 // 在 FormFile/ParseMultipartForm 之前生效，避免超大请求先落盘/进内存再被拒绝。
 const maximumHistoricalImportRequestBytes = 2*maximumHistoricalImportBytes + 1<<20
 
-// historicalProjectHeaders 是 projects.csv 的表头（顺序即模板列顺序）。
+// historicalProjectHeaders 是 projects.csv 的中文表头（顺序即模板列顺序）。
+// 面向业务人员：模板与提示统一用中文列名；列顺序与原英文模板一致。
 var historicalProjectHeaders = []string{
+	"历史项目编号", "项目名称", "委托单位", "客户编号", "项目经理身份标识", "负责组织编号",
+	"项目期限", "团队", "检测类别", "原合同编号", "导入档位", "声明状态",
+}
+
+// historicalServiceItemHeaders 是 service_items.csv 的中文表头。
+var historicalServiceItemHeaders = []string{
+	"历史项目编号", "序号", "检测类别", "实施场所", "场所编码", "批次", "要求", "系统",
+	"系统等级", "体系标准", "检测方法", "服务项状态", "报告阶段",
+	"计划开始", "计划结束", "团队负责人标识", "项目经理标识", "工程师标识", "必检能力码",
+}
+
+// historicalProjectLegacyHeaders / historicalServiceItemLegacyHeaders 是旧英文表头：
+// 兼容此前已按旧模板填写/保存的文件，列顺序与新表头一致。
+var historicalProjectLegacyHeaders = []string{
 	"source_id", "name", "customer", "customer_id", "manager_identity_id", "owner_org_id",
 	"due", "team", "category", "contract", "mode", "declared_status",
 }
 
-// historicalServiceItemHeaders 是 service_items.csv 的表头。
-var historicalServiceItemHeaders = []string{
+var historicalServiceItemLegacyHeaders = []string{
 	"source_id", "seq", "category", "site", "site_code", "batch", "requirement", "system",
 	"system_level", "system_standard", "test_mode", "status", "report_status",
 	"planned_start", "planned_end", "team_lead_id", "project_manager_id", "engineer_ids", "required_codes",
 }
+
+// historicalProjectHeaderVariants / historicalServiceItemHeaderVariants 是可接受表头集合：
+// 中文为模板默认，英文保留向后兼容。
+var historicalProjectHeaderVariants = [][]string{historicalProjectHeaders, historicalProjectLegacyHeaders}
+var historicalServiceItemHeaderVariants = [][]string{historicalServiceItemHeaders, historicalServiceItemLegacyHeaders}
 
 // historicalImportTemplate 返回两张导入模板的 CSV 文本，供前端直接下载。
 // 参数：c 为具备 project.history.import 的请求。
@@ -130,11 +149,11 @@ func (h *Handler) readHistoricalImport(c *gin.Context) ([]domain.HistoricalProje
 	combined = append(combined, itemsContent...)
 	contentHash := application.ImportContentHash(combined)
 
-	projectRecords, err := parseImportCSV(projectsContent, historicalProjectHeaders, domain.MaxHistoricalProjects)
+	projectRecords, err := parseImportCSV(projectsContent, historicalProjectHeaderVariants, domain.MaxHistoricalProjects)
 	if err != nil {
 		return nil, "", err
 	}
-	itemRecords, err := parseImportCSV(itemsContent, historicalServiceItemHeaders, application.MaxHistoricalItemsPerBatch)
+	itemRecords, err := parseImportCSV(itemsContent, historicalServiceItemHeaderVariants, application.MaxHistoricalItemsPerBatch)
 	if err != nil {
 		return nil, "", err
 	}
@@ -193,9 +212,9 @@ func readImportCSVFile(c *gin.Context, field string) ([]byte, error) {
 }
 
 // parseImportCSV 解析 CSV 并校验表头、单元格长度与数据行数上限。
-// 参数：content 为文件内容，headers 为期望表头，maxDataRows 为数据行数上限。
+// 参数：content 为文件内容，headers 为可接受的表头集合（任一完全匹配即可），maxDataRows 为数据行数上限。
 // 返回值：除表头外的数据行；超限在读取阶段立即返回 422，不先构造整批结构。
-func parseImportCSV(content []byte, headers []string, maxDataRows int) ([][]string, error) {
+func parseImportCSV(content []byte, headers [][]string, maxDataRows int) ([][]string, error) {
 	reader := csv.NewReader(bytes.NewReader(content))
 	reader.FieldsPerRecord = -1
 	records := make([][]string, 0, 64)
@@ -222,13 +241,31 @@ func parseImportCSV(content []byte, headers []string, maxDataRows int) ([][]stri
 	}
 	header := records[0]
 	header[0] = strings.TrimPrefix(strings.TrimSpace(header[0]), "\ufeff")
-	if len(header) < len(headers) {
+	if len(headers) == 0 {
+		return nil, application.ValidationError("CSV 表头未配置")
+	}
+	if len(header) < len(headers[0]) {
 		return nil, application.ValidationError("CSV 表头列数不足，请使用下载的模板")
 	}
-	for index, expected := range headers {
-		if strings.TrimSpace(header[index]) != expected {
-			return nil, application.ValidationError("CSV 表头不匹配，请使用下载的模板")
+	matched := false
+	for _, candidate := range headers {
+		if len(header) < len(candidate) {
+			continue
 		}
+		ok := true
+		for index, expected := range candidate {
+			if strings.TrimSpace(header[index]) != expected {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil, application.ValidationError("CSV 表头不匹配，请使用下载的模板（中文表头或旧英文表头均可）")
 	}
 	return records[1:], nil
 }
